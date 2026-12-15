@@ -29,21 +29,23 @@ The mock API simulates inbound email and WhatsApp tickets and client replies eve
 
 ## Configuration
 
-| Variable                          | Where            | Default                                                                     |
-| --------------------------------- | ---------------- | --------------------------------------------------------------------------- |
-| `NEXT_PUBLIC_API_URL`             | web              | `http://localhost:4000`                                                     |
-| `PORT`                            | mock API         | `4000`                                                                      |
-| `WEB_ORIGIN`                      | mock API (CORS)  | `http://localhost:3000`                                                     |
-| `MOCK_LATENCY_MS`                 | mock API         | `150`                                                                       |
-| `MOCK_SIMULATE`                   | mock API         | on (`off` disables)                                                         |
-| `GSCHAT_SERVICE_KEY`              | mock API         | development key (see Integration API)                                       |
-| `GSCHAT_WEBHOOK_SECRET`           | mock API         | development secret                                                          |
-| `GSCHAT_WEBHOOK_URL`              | mock API         | `http://localhost:4100/webhooks/service-desk`                               |
-| `GSCHAT_ORIGIN`                   | mock API         | `http://localhost:3001`                                                     |
-| `HELPDESK_DEMO_PASSWORD`          | mock API         | `demo1234`                                                                  |
-| `HELPDESK_FILE_SECRET`            | mock API         | random per start (file links then end on restart)                           |
-| `HELPDESK_DEMO_LOGIN`             | mock API         | on in development (`off` disables); always off in production                |
-| `NEXT_PUBLIC_HELPDESK_DEMO_LOGIN` | web (build time) | demo sign-in shown in development only; `on` keeps it in a production build |
+| Variable                             | Where            | Default                                                                                                                         |
+| ------------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `NEXT_PUBLIC_API_URL`                | web              | `http://localhost:4000`                                                                                                         |
+| `PORT`                               | mock API         | `4000`                                                                                                                          |
+| `WEB_ORIGIN`                         | mock API (CORS)  | `http://localhost:3000`                                                                                                         |
+| `MOCK_LATENCY_MS`                    | mock API         | `150`                                                                                                                           |
+| `MOCK_SIMULATE`                      | mock API         | on (`off` disables)                                                                                                             |
+| `GSCHAT_SERVICE_KEY`                 | mock API         | development key (see Integration API)                                                                                           |
+| `GSCHAT_WEBHOOK_SECRET`              | mock API         | development secret                                                                                                              |
+| `GSCHAT_WEBHOOK_URL`                 | mock API         | `http://localhost:4100/webhooks/service-desk`                                                                                   |
+| `GSCHAT_ORIGIN`                      | mock API         | `http://localhost:3001`                                                                                                         |
+| `HELPDESK_DEMO_PASSWORD`             | mock API         | `demo1234`                                                                                                                      |
+| `HELPDESK_FILE_SECRET`               | mock API         | random per start (file links then end on restart)                                                                               |
+| `HELPDESK_DEMO_LOGIN`                | mock API         | on in development (`off` disables); always off in production                                                                    |
+| `HELPDESK_DEMO_ACCOUNTS`             | mock API         | off in production; `on` lists the demo accounts for a review site's picker (the password is still required)                     |
+| `NEXT_PUBLIC_HELPDESK_DEMO_LOGIN`    | web (build time) | account picker shown in development only; `on` keeps it on a review site, where it fills the email only                         |
+| `NEXT_PUBLIC_HELPDESK_DEMO_PASSWORD` | web (build time) | empty; on a review site, the picker also fills this password (must equal `HELPDESK_DEMO_PASSWORD`; readable in the site's code) |
 
 The GS Chat key and secret must match GS Chat's own settings. The mock API warns at startup while either is the development default.
 
@@ -109,6 +111,7 @@ Choosing a company's plan or SLA override is part of **Manage clients**. Everyon
 ## Sign-in and security
 
 - **Accounts:** every agent signs in with their own account. Microsoft 365 SSO replaces the demo password at go-live.
+- **Review site:** set `HELPDESK_DEMO_ACCOUNTS=on` on the API and `NEXT_PUBLIC_HELPDESK_DEMO_LOGIN=on` on the web app to keep the account picker for team reviews. On a deployed site the picker fills the email only, and reviewers type the password set in `HELPDESK_DEMO_PASSWORD`. To have it fill the password too, set `NEXT_PUBLIC_HELPDESK_DEMO_PASSWORD` on the web app to the same value. The password is then readable in the site's code, so anyone with the link can sign in: use this for review stages only and remove it before real use. The simulated Microsoft sign-in stays off either way.
 - **Demo helpers, development only:** the demo account list (`GET /auth/demo-accounts`), the shared demo password and the simulated Microsoft sign-in (`POST /auth/microsoft`, which trusts the email address alone). The API returns 404 for both routes in production, and production web builds leave the picker, the Microsoft button and the password out of the bundle.
 - **Sign-in attempts:** 20 per 10 minutes per IP address, then 429.
 - **Sign-in expiry:** a sign-in ends after 12 hours without use, and after 14 days at most. Expired sign-ins are cleared every 5 minutes.

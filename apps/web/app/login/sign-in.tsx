@@ -5,7 +5,7 @@ import { Alert, Avatar, Button, cn, Drawer, GsLogo, MicrosoftLogo, Picker, Skele
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, ChevronDown, Eye, EyeOff, Lock, Mail, MessagesSquare, ShieldCheck, Timer, Users } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { check, errorMessage } from '@/lib/errors';
@@ -14,8 +14,17 @@ import { check, errorMessage } from '@/lib/errors';
  * Demo sign-in helpers (account picker, shared password, simulated Microsoft 365 sign-in): development only, unless a
  * demo deployment sets NEXT_PUBLIC_HELPDESK_DEMO_LOGIN=on. Fixed at build time, so production bundles leave them out.
  */
-const SHOW_DEMO_LOGIN = process.env.NODE_ENV !== 'production' || process.env.NEXT_PUBLIC_HELPDESK_DEMO_LOGIN === 'on';
-const DEMO_PASSWORD = SHOW_DEMO_LOGIN ? 'demo1234' : null;
+const DEV = process.env.NODE_ENV !== 'production';
+/** The account picker. A review deployment keeps it (NEXT_PUBLIC_HELPDESK_DEMO_LOGIN=on), but it then fills the email only. */
+const SHOW_DEMO_PICKER = DEV || process.env.NEXT_PUBLIC_HELPDESK_DEMO_LOGIN === 'on';
+/**
+ * Filled in by the picker: demo1234 in development. A review site may set NEXT_PUBLIC_HELPDESK_DEMO_PASSWORD to the
+ * API's HELPDESK_DEMO_PASSWORD; it is then readable in the site's code, so anyone with the link can sign in. Leave it
+ * empty and the picker fills the email only. Remove it before real use.
+ */
+const DEMO_PASSWORD = DEV ? 'demo1234' : (SHOW_DEMO_PICKER && process.env.NEXT_PUBLIC_HELPDESK_DEMO_PASSWORD) || null;
+/** The simulated Microsoft sign-in trusts the email alone, so it never leaves development. */
+const SHOW_SIMULATED_SSO = DEV;
 
 const SLIDES = [
   {
@@ -134,8 +143,9 @@ export function SignIn() {
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState<'password' | 'microsoft' | null>(null);
   const [picker, setPicker] = useState(false);
+  const passwordRef = useRef<HTMLInputElement>(null);
 
-  const demo = useQuery({ queryKey: ['auth', 'demo-accounts'], queryFn: api.auth.demoAccounts, staleTime: Infinity, retry: 1, enabled: SHOW_DEMO_LOGIN });
+  const demo = useQuery({ queryKey: ['auth', 'demo-accounts'], queryFn: api.auth.demoAccounts, staleTime: Infinity, retry: 1, enabled: SHOW_DEMO_PICKER });
   // The selected demo account follows the email field, so typing another address clears it
   const demoAccount = demo.data?.find((a) => a.email === email) ?? null;
 
@@ -176,11 +186,16 @@ export function SignIn() {
   };
 
   const fillDemo = (account: DemoAccount) => {
-    if (!DEMO_PASSWORD) return;
     setEmail(account.email);
-    setPassword(DEMO_PASSWORD);
     setErrors({});
     setFormError(null);
+    if (DEMO_PASSWORD) setPassword(DEMO_PASSWORD);
+    else {
+      // Review site: the reviewer types the password they were given
+      setPassword('');
+      // After the picker has closed and handed focus back to its button
+      window.setTimeout(() => passwordRef.current?.focus(), 150);
+    }
   };
 
   return (
@@ -195,7 +210,7 @@ export function SignIn() {
           <h1 className="mt-6 text-[28px] leading-tight font-extrabold tracking-[-0.03em] text-heading">Sign in</h1>
           <p className="mt-1 text-[13.5px] text-muted">to GSIT Helpdesk with your work account</p>
 
-          {DEMO_PASSWORD && (
+          {SHOW_SIMULATED_SSO && (
             <>
               <button
                 type="button"
@@ -215,7 +230,7 @@ export function SignIn() {
             </>
           )}
 
-          <form noValidate onSubmit={onSubmit} className={cn('space-y-3.5', !DEMO_PASSWORD && 'mt-6')}>
+          <form noValidate onSubmit={onSubmit} className={cn('space-y-3.5', !SHOW_SIMULATED_SSO && 'mt-6')}>
             {formError && <Alert tone="danger">{formError}</Alert>}
             <SignInField label="Work email" icon={<Mail />} error={errors.email}>
               {(id, describedBy) => (
@@ -250,6 +265,7 @@ export function SignIn() {
               {(id, describedBy) => (
                 <input
                   id={id}
+                  ref={passwordRef}
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
                   value={password}
@@ -266,18 +282,26 @@ export function SignIn() {
             </Button>
           </form>
 
-          {DEMO_PASSWORD && (
+          {SHOW_DEMO_PICKER && (
             <section aria-labelledby="demo-title" className="mt-6 border-t border-line pt-5">
               <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
                 <h2 id="demo-title" className="text-[12.5px] font-bold text-heading">
                   Demo accounts
                 </h2>
                 <p className="text-[11.5px] text-muted">
-                  Password <span className="font-mono font-semibold text-ink-2">{DEMO_PASSWORD}</span>
+                  {DEMO_PASSWORD ? (
+                    <>
+                      Password <span className="font-mono font-semibold text-ink-2">{DEMO_PASSWORD}</span>
+                    </>
+                  ) : (
+                    'Then enter the review password you were given'
+                  )}
                 </p>
               </div>
               {demo.isError ? (
-                <p className="mt-2 text-[12px] text-danger">Cannot reach the API. Start it with “npm run dev”.</p>
+                <p className="mt-2 text-[12px] text-danger">
+                  {DEV ? 'Cannot reach the API. Start it with “npm run dev”.' : 'The account list could not be loaded. Type your email instead.'}
+                </p>
               ) : demo.isPending ? (
                 <Skeleton className="mt-2 h-11 rounded-md" />
               ) : (
@@ -318,7 +342,9 @@ export function SignIn() {
                       ) : (
                         <>
                           <Users aria-hidden className="size-4 shrink-0 text-faint" />
-                          <span className="min-w-0 flex-1 truncate text-[13px] text-faint">Choose a demo account to fill the form</span>
+                          <span className="min-w-0 flex-1 truncate text-[13px] text-faint">
+                            {DEMO_PASSWORD ? 'Choose a demo account to fill the form' : 'Choose an account to fill the email'}
+                          </span>
                         </>
                       )}
                       <ChevronDown aria-hidden className={cn('size-4 shrink-0 text-muted transition', open && 'rotate-180')} />

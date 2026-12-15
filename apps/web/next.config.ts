@@ -6,7 +6,10 @@ const config: NextConfig = {
   // The floating dev badge covers the Admin item at the bottom of the rail
   devIndicators: false,
   // Fixed at build time so a production bundle without the demo sign-in leaves its code (and password) out
-  env: { NEXT_PUBLIC_HELPDESK_DEMO_LOGIN: process.env.NEXT_PUBLIC_HELPDESK_DEMO_LOGIN ?? '' },
+  env: {
+    NEXT_PUBLIC_HELPDESK_DEMO_LOGIN: process.env.NEXT_PUBLIC_HELPDESK_DEMO_LOGIN ?? '',
+    NEXT_PUBLIC_HELPDESK_DEMO_PASSWORD: process.env.NEXT_PUBLIC_HELPDESK_DEMO_PASSWORD ?? '',
+  },
   // Lets phones and other devices on the local network use the dev server (http://<mac-ip>:3000)
   allowedDevOrigins: ['192.168.*.*', '10.*.*.*', '172.16.*.*', '172.17.*.*', '*.local'],
   // Public client onboarding form: the link token is in the URL, so it must never leak through referrers,

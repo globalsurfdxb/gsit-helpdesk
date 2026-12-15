@@ -14,5 +14,11 @@ export const DEV_DEMO_PASSWORD = 'demo1234';
  */
 export const demoLoginEnabled = !production && process.env.HELPDESK_DEMO_LOGIN !== 'off';
 
+/**
+ * The account list alone (names, emails and roles of the demo accounts), for a review deployment's sign-in picker:
+ * HELPDESK_DEMO_ACCOUNTS=on. It signs nobody in; the password is still required.
+ */
+export const demoAccountsListed = demoLoginEnabled || process.env.HELPDESK_DEMO_ACCOUNTS === 'on';
+
 /** Signs file links so they expire; a random value per start when unset (links then end on restart) */
 export const fileSecret = process.env.HELPDESK_FILE_SECRET?.trim() || randomBytes(32).toString('base64url');

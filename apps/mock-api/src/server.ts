@@ -52,7 +52,7 @@ import {
 } from '@helpdesk/api';
 import { z } from 'zod';
 import { agentForToken, contextFor, createSession, requirePermission, sweepSessions, ticketAudience, type Ctx } from './access';
-import { demoLoginEnabled, DEV_DEMO_PASSWORD, production } from './config';
+import { demoAccountsListed, demoLoginEnabled, DEV_DEMO_PASSWORD, production } from './config';
 import * as admin from './admin';
 import { dashboardSummary } from './dashboard';
 import { clientFollowUps, CONFIG, db, inboundTemplates } from './db';
@@ -204,9 +204,9 @@ const api = express.Router();
 
 const notFoundRoute = () => new HttpError(404, 'not_found', 'Route not found');
 
-// Demo only: lists every account, for the sign-in page's picker. Off in production.
+// Lists every account for the sign-in page's picker: development, or a review deployment (HELPDESK_DEMO_ACCOUNTS=on)
 api.get('/auth/demo-accounts', (_req, res, next) => {
-  if (!demoLoginEnabled) return next(notFoundRoute());
+  if (!demoAccountsListed) return next(notFoundRoute());
   const accounts: DemoAccount[] = db.agents.filter((a) => a.active).map((a) => ({ email: a.email, name: a.name, roleName: toRole(a.roleId).name }));
   res.json(accounts);
 });
