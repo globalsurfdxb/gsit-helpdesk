@@ -7,6 +7,7 @@
 import type { SavedSignature, SignatureDoc } from './signature';
 import type { Permission } from './permissions';
 import type { PlanChange } from './plans';
+import type { CompanyStatus, PlanExpiryStage } from './companies';
 
 export type ID = string;
 /** ISO-8601 timestamp */
@@ -120,6 +121,15 @@ export interface Company {
   planArchived: boolean;
   /** e.g. "Includes 2 extra sites" */
   planNotes: string | null;
+  /** Plan term, YYYY-MM-DD; null when open-ended */
+  planStartsOn: string | null;
+  planExpiresOn: string | null;
+  /** Switched on or off by an agent. Expiry is separate: see status. */
+  active: boolean;
+  /** Only an active company, and its contacts, can raise new tickets */
+  status: CompanyStatus;
+  /** The latest manual activation or deactivation */
+  statusChange: { active: boolean; at: ISODate; byName: string; reason: string | null } | null;
   /** Chosen policy: required without a plan; with a plan, set only to override the plan's policy */
   slaPolicyId: ID | null;
   /** The policy that sets this company's ticket timers */
@@ -131,6 +141,10 @@ export interface Company {
   /** Set on an update response: open tickets whose SLA due times were recalculated */
   recalculatedTickets?: number;
   notes: string | null;
+  /** How many people at the company we support; null when no number was agreed */
+  supportedUsers: number | null;
+  /** Over supportedUsers: true refuses new contacts, false allows them after a warning */
+  enforceSupportedUsers: boolean;
   contactCount: number;
   openTicketCount: number;
   /** Set when the company was created by approving a client's onboarding request */
@@ -149,6 +163,8 @@ export interface Contact {
   jobTitle: string | null;
   companyId: ID | null;
   companyName: string | null;
+  /** The company's status: tickets can only be raised while it is active */
+  companyStatus: CompanyStatus | null;
   vip: boolean;
   /** True when the contact or their company is VIP */
   effectiveVip: boolean;
@@ -552,7 +568,7 @@ export interface RoutingRule {
 // In-app notifications
 // ---------------------------------------------------------------------------
 
-export const NOTIFICATION_KINDS = ['unassigned_ticket', 'onboarding_submitted'] as const;
+export const NOTIFICATION_KINDS = ['unassigned_ticket', 'onboarding_submitted', 'client_update_submitted', 'plan_expiry'] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 interface NotificationBase {
@@ -587,7 +603,31 @@ export interface OnboardingNotification extends NotificationBase {
   decidedBy: AgentRef | null;
 }
 
-export type AppNotification = UnassignedTicketNotification | OnboardingNotification;
+/** Sent to agents who manage clients when a client sends corrections to their details. Resolved by approval or rejection. */
+export interface ClientUpdateNotification extends NotificationBase {
+  kind: 'client_update_submitted';
+  request: { id: ID; reference: string; companyName: string; changeCount: number };
+  outcome: 'approved' | 'rejected' | null;
+  decidedBy: AgentRef | null;
+}
+
+/**
+ * Sent to agents who manage clients 30, 7 and 1 day before a company's plan expires, and once it has expired.
+ * A later reminder replaces the earlier one. Resolved when the plan is renewed or no longer applies.
+ */
+export interface PlanExpiryNotification extends NotificationBase {
+  kind: 'plan_expiry';
+  company: { id: ID; name: string; planName: string | null };
+  /** The expiry date the reminder is about, YYYY-MM-DD */
+  expiresOn: string;
+  stage: PlanExpiryStage;
+  /** Days from today to expiresOn in the company's time zone (negative once expired) */
+  daysLeft: number;
+  /** renewed: moved later; changed: moved earlier; deactivated: company switched off; removed: plan, expiry or company removed */
+  outcome: 'renewed' | 'changed' | 'deactivated' | 'removed' | null;
+}
+
+export type AppNotification = UnassignedTicketNotification | OnboardingNotification | ClientUpdateNotification | PlanExpiryNotification;
 
 export interface NotificationList {
   items: AppNotification[];
@@ -601,12 +641,15 @@ export interface NotificationList {
 export const ONBOARDING_LINK_STATUSES = ['active', 'submitted', 'expired', 'revoked'] as const;
 export type OnboardingLinkStatus = (typeof ONBOARDING_LINK_STATUSES)[number];
 export const ONBOARDING_EXPIRY_DAYS = [3, 7, 14] as const;
-export const MAX_ONBOARDING_CONTACTS = 5;
+/** Other contacts on one onboarding request (a spreadsheet import makes long lists easy) */
+export const MAX_ONBOARDING_CONTACTS = 100;
 
 /** A single-use link to the public onboarding form. Only a hash of its token is stored. */
 export interface OnboardingLink {
   id: ID;
-  /** Client name the link was made for; prefills the company name */
+  /** The company the link was made for (created by an agent first); null on older links or once deleted */
+  company: { id: ID; name: string } | null;
+  /** The company's name when the link was made; older links made without a company keep the name typed then */
   clientName: string | null;
   /** Who the link was sent to (reference only; nothing is emailed) */
   email: string | null;
@@ -627,6 +670,8 @@ export interface OnboardingLink {
 export interface OnboardingLinkCreated {
   link: OnboardingLink;
   token: string;
+  /** Earlier unused links for the same company that stopped working */
+  replaced?: number;
 }
 
 export interface OnboardingContactData {
@@ -638,14 +683,18 @@ export interface OnboardingContactData {
 }
 
 /** What the client entered on the public form */
+/** Company details a client fills in on a public form */
+export interface ClientCompanyData {
+  name: string;
+  website: string | null;
+  phone: string | null;
+  domains: string[];
+  address: Address;
+}
+
 export interface OnboardingData {
-  company: {
-    name: string;
-    website: string | null;
-    phone: string | null;
-    domains: string[];
-    address: Address;
-  };
+  /** supportedUsers: how many people the client says we support (null on requests sent before it was asked) */
+  company: ClientCompanyData & { supportedUsers: number | null };
   primaryContact: OnboardingContactData;
   contacts: OnboardingContactData[];
   notes: string | null;
@@ -666,7 +715,7 @@ export interface OnboardingSubmission {
   reference: string;
   status: OnboardingSubmissionStatus;
   data: OnboardingData;
-  link: { id: ID; clientName: string | null; createdBy: AgentRef };
+  link: { id: ID; clientName: string | null; createdBy: AgentRef; company: { id: ID; name: string } | null };
   submittedAt: ISODate;
   ip: string | null;
   userAgent: string | null;
@@ -690,12 +739,140 @@ export interface OnboardingSubmissionList {
 export interface PublicOnboardingLink {
   status: 'active';
   prefillName: string | null;
+  /** What the agent already entered for the company, to fill in the form */
+  company: OnboardingData['company'] | null;
   expiresAt: ISODate;
   organisationName: string;
 }
 
 export interface PublicOnboardingReceipt {
   reference: string;
+}
+
+// ---------------------------------------------------------------------------
+// Client details updates (an existing client checks and corrects their details; an agent reviews)
+// ---------------------------------------------------------------------------
+
+/** A single-use link that shows a client their company's current details to correct. Only a hash of its token is stored. */
+export interface ClientUpdateLink {
+  id: ID;
+  company: { id: ID; name: string } | null;
+  /** Who the link was sent to (reference only; nothing is emailed) */
+  email: string | null;
+  /** Internal note, never shown to the client */
+  note: string | null;
+  status: OnboardingLinkStatus;
+  expiryDays: number;
+  createdBy: AgentRef;
+  createdAt: ISODate;
+  expiresAt: ISODate;
+  /** When the client last opened the form */
+  openedAt: ISODate | null;
+  submittedAt: ISODate | null;
+  revokedAt: ISODate | null;
+  request: { id: ID; reference: string } | null;
+}
+
+export interface ClientUpdateLinkCreated {
+  link: ClientUpdateLink;
+  token: string;
+  /** Earlier unused links for the same company that stopped working */
+  replaced: number;
+}
+
+/** A contact on the update form. ref marks one the company already has; new contacts have none. */
+export interface ClientUpdateContactData extends OnboardingContactData {
+  ref: string | null;
+}
+
+/** The company and contacts as the client sees them on the form, and as they send them back */
+export interface ClientUpdateData {
+  company: ClientCompanyData;
+  contacts: ClientUpdateContactData[];
+}
+
+/** What the public update form may know about its link: the company's current details */
+export interface PublicClientUpdateLink extends ClientUpdateData {
+  status: 'active';
+  /** The number of users the client's support covers (read-only on the form), or null */
+  supportedUsers: number | null;
+  expiresAt: ISODate;
+  organisationName: string;
+}
+
+export const CLIENT_UPDATE_COMPANY_FIELDS = ['name', 'website', 'phone', 'domains', 'address'] as const;
+export type ClientUpdateCompanyField = (typeof CLIENT_UPDATE_COMPANY_FIELDS)[number];
+export const CLIENT_UPDATE_CONTACT_FIELDS = ['name', 'email', 'phone', 'whatsapp', 'jobTitle'] as const;
+export type ClientUpdateContactField = (typeof CLIENT_UPDATE_CONTACT_FIELDS)[number];
+
+/** One value, before and after, as display text ("" when empty) */
+export interface ClientUpdateValueChange<F extends string = string> {
+  field: F;
+  label: string;
+  /** In the helpdesk now */
+  current: string;
+  /** What the client sent */
+  proposed: string;
+  /** Edited in the helpdesk after the client opened the form, so the client did not see the current value */
+  changedSince: boolean;
+}
+
+/**
+ * One change the reviewer can apply or leave out. key identifies it in the approval.
+ * - company: one company field
+ * - add: a new contact for the company
+ * - update: an existing contact's fields
+ * - remove: unlink a contact from the company (the contact and their tickets are kept)
+ */
+export type ClientUpdateChange =
+  | ({ key: string; kind: 'company' } & ClientUpdateValueChange<ClientUpdateCompanyField>)
+  | {
+      key: string;
+      kind: 'add';
+      contact: OnboardingContactData;
+      /** Why it can't be applied as sent, e.g. the email belongs to another contact */
+      problem: string | null;
+    }
+  | {
+      key: string;
+      kind: 'update';
+      contactId: ID;
+      /** The contact's name in the helpdesk now */
+      name: string;
+      fields: ClientUpdateValueChange<ClientUpdateContactField>[];
+      problem: string | null;
+    }
+  | { key: string; kind: 'remove'; contactId: ID; contact: OnboardingContactData; openTicketCount: number };
+
+export type ClientUpdateRequestStatus = OnboardingSubmissionStatus;
+
+export interface ClientUpdateRequest {
+  id: ID;
+  /** e.g. UPD-1004, quoted to the client */
+  reference: string;
+  status: ClientUpdateRequestStatus;
+  /** null once the company was deleted */
+  company: { id: ID; name: string } | null;
+  /** The name the company had when the client sent the request */
+  companyName: string;
+  link: { id: ID; email: string | null; createdBy: AgentRef };
+  notes: string | null;
+  submittedAt: ISODate;
+  ip: string | null;
+  userAgent: string | null;
+  /** Pending: what would change now. Decided: what was applied (approved) or proposed (rejected). */
+  changes: ClientUpdateChange[];
+  /** Approved: keys of the changes that were applied */
+  applied: string[];
+  decidedAt: ISODate | null;
+  decidedBy: AgentRef | null;
+  /** Internal only */
+  rejectReason: string | null;
+}
+
+export interface ClientUpdateRequestList {
+  items: ClientUpdateRequest[];
+  pendingCount: number;
 }
 
 // ---------------------------------------------------------------------------

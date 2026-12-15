@@ -30,6 +30,9 @@ export function Drawer({ open, onClose, title, description, children, footer, va
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const descId = useId();
+  // Where the press started. A drag that starts inside the panel (selecting text in a field) and ends on the
+  // backdrop also produces a click on the dialog element, so only a press that started on the backdrop closes it.
+  const pressedOnBackdrop = useRef(false);
 
   useEffect(() => {
     const dialog = ref.current;
@@ -78,9 +81,14 @@ export function Drawer({ open, onClose, title, description, children, footer, va
         e.preventDefault();
         if (!busy) onClose();
       }}
+      onPointerDown={(e) => {
+        pressedOnBackdrop.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        // Click on the backdrop (the dialog element itself) closes
-        if (e.target === e.currentTarget && !busy) onClose();
+        // Closes only when the press both started and ended on the backdrop (the dialog element itself)
+        const fromBackdrop = pressedOnBackdrop.current;
+        pressedOnBackdrop.current = false;
+        if (fromBackdrop && e.target === e.currentTarget && !busy) onClose();
       }}
       className={cn(
         'max-w-[calc(100vw-24px)] border border-line bg-surface p-0 text-ink shadow-pop backdrop:bg-[rgba(15,23,55,0.42)] backdrop:backdrop-blur-[2px]',
@@ -121,6 +129,8 @@ export interface ConfirmDialogProps {
   onSecondary?: () => void;
   tone?: 'danger' | 'primary';
   busy?: boolean;
+  /** Keeps the confirm button disabled, e.g. until a typed confirmation matches */
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
   children?: ReactNode;
@@ -136,6 +146,7 @@ export function ConfirmDialog({
   onSecondary,
   tone = 'danger',
   busy = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
   children,
@@ -191,7 +202,7 @@ export function ConfirmDialog({
                 {secondaryLabel}
               </Button>
             )}
-            <Button variant={tone === 'danger' ? 'danger' : 'primary'} onClick={onConfirm} loading={busy} autoFocus>
+            <Button variant={tone === 'danger' ? 'danger' : 'primary'} onClick={onConfirm} loading={busy} disabled={confirmDisabled} autoFocus>
               {confirmLabel}
             </Button>
           </div>

@@ -29,6 +29,7 @@ import {
   type MenuItem,
 } from '@helpdesk/ui';
 import { Ban, ClipboardCheck, FileText, Link2, MoreHorizontal, Plus, RefreshCw, TriangleAlert } from 'lucide-react';
+import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { LoadError, PermissionGate, SegmentedRadio } from '@/components/common/bits';
@@ -80,7 +81,7 @@ function Onboarding() {
     <>
       <PageHeader
         title="Client onboarding"
-        description="Send a client a secure form for their company and contact details. Nothing is added until you review and approve it."
+        description="Create the company first, then send the client a secure form to complete its details and add their contacts. Nothing is added until you review and approve it."
         actions={
           <Button variant="primary" icon={<Plus />} onClick={() => setCreating(true)}>
             Create onboarding link
@@ -229,7 +230,7 @@ function Links({ onOpenRequest, onCreate }: { onOpenRequest: (id: string) => voi
   });
   const revoke = useApiMutation((l: OnboardingLink) => api.onboarding.revokeLink(l.id), {
     invalidate: [queryKeys.onboarding.links],
-    success: (l) => `Link for ${l.clientName ?? 'the client'} revoked`,
+    success: (l) => `Link for ${l.company?.name ?? l.clientName ?? 'the client'} revoked`,
     onSuccess: () => setRevoking(null),
   });
   const items = links.data ?? [];
@@ -290,7 +291,16 @@ function Links({ onOpenRequest, onCreate }: { onOpenRequest: (id: string) => voi
               return (
                 <TR key={l.id}>
                   <TD>
-                    <p className="max-w-[44vw] truncate font-semibold text-heading sm:max-w-none">{l.clientName ?? 'Unnamed client'}</p>
+                    {l.company ? (
+                      <Link
+                        href={`/companies/${l.company.id}`}
+                        className="block max-w-[44vw] truncate font-semibold text-heading hover:text-primary hover:underline sm:max-w-none"
+                      >
+                        {l.company.name}
+                      </Link>
+                    ) : (
+                      <p className="max-w-[44vw] truncate font-semibold text-heading sm:max-w-none">{l.clientName ?? 'Unnamed client'}</p>
+                    )}
                     {l.email && <p className="max-w-[44vw] truncate text-[12px] text-muted sm:max-w-none">{l.email}</p>}
                     {l.note && <p className="mt-0.5 max-w-[44vw] truncate text-[12px] text-faint sm:max-w-none">{l.note}</p>}
                   </TD>
@@ -324,7 +334,7 @@ function Links({ onOpenRequest, onCreate }: { onOpenRequest: (id: string) => voi
                         width={260}
                         items={items}
                         trigger={(props) => (
-                          <IconButton {...props} label={`Actions for the ${l.clientName ?? 'unnamed'} link`} size="sm">
+                          <IconButton {...props} label={`Actions for the ${l.company?.name ?? l.clientName ?? 'unnamed'} link`} size="sm">
                             <MoreHorizontal />
                           </IconButton>
                         )}
@@ -341,7 +351,7 @@ function Links({ onOpenRequest, onCreate }: { onOpenRequest: (id: string) => voi
       <ConfirmDialog
         open={revoking !== null}
         tone="danger"
-        title={`Revoke the link for ${revoking?.clientName ?? 'this client'}?`}
+        title={`Revoke the link for ${revoking?.company?.name ?? revoking?.clientName ?? 'this client'}?`}
         description="The link stops working straight away. The client sees that it isn’t valid any more. You can create a new link later."
         confirmLabel="Revoke link"
         busy={revoke.isPending}

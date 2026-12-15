@@ -19,7 +19,7 @@ import { AVAILABILITY_DOT, LeaveDialog } from '@/components/common/availability'
 import { api } from '@/lib/api';
 import { useAuth, useCan, useMe } from '@/lib/auth';
 import { activeTab, sectionFor, sectionHref } from '@/lib/nav';
-import { useApiMutation, useOnboardingPendingCount, useTimer } from '@/lib/queries';
+import { useApiMutation, useClientUpdatePendingCount, useOnboardingPendingCount, useTimer } from '@/lib/queries';
 import { useNow } from '@/lib/use-now';
 import { NotificationBell } from './notifications';
 
@@ -273,7 +273,8 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
   const crumb = section?.sidebar ? activeTab(section.tabs, pathname) : undefined;
   const current = activeTab(tabs, pathname);
   const pendingOnboarding = useOnboardingPendingCount(tabs.some((t) => t.badge === 'onboarding'));
-  const badgeOf = (t: (typeof tabs)[number]) => (t.badge === 'onboarding' ? pendingOnboarding : 0);
+  const pendingUpdates = useClientUpdatePendingCount(tabs.some((t) => t.badge === 'client-updates'));
+  const badgeOf = (t: (typeof tabs)[number]) => (t.badge === 'onboarding' ? pendingOnboarding : t.badge === 'client-updates' ? pendingUpdates : 0);
   // "Settings" opens the agent's first Settings page; on that page it is plain text
   const sectionLink = section ? sectionHref(section, can) : undefined;
   const showNew = can('tickets.create') && pathname !== '/tickets/new';
@@ -314,7 +315,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
             </ol>
           </nav>
         ) : (
-          <p className="truncate px-2 text-[15px] font-semibold whitespace-nowrap text-white sm:px-3">{section?.title ?? 'GSIT Helpdesk'}</p>
+          <p className="truncate px-2 text-[15px] font-semibold whitespace-nowrap text-white sm:px-3">{section?.title ?? 'Helpdesk'}</p>
         )}
         {tabs.length > 1 && (
           <>

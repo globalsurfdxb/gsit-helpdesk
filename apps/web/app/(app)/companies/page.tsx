@@ -1,11 +1,12 @@
 'use client';
 
-import type { Company } from '@helpdesk/api';
+import { COMPANY_STATUS_LABELS, COMPANY_STATUSES, formatPlanDate, type Company, type CompanyStatus } from '@helpdesk/api';
 import { Badge, Button, Card, Chip, Dropdown, EmptyState, PageHeader, SearchInput, Table, TableSkeleton, TD, TH, THead, TR } from '@helpdesk/ui';
 import { Building2, Crown, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
+import { CompanyMenu, CompanyStatusBadge, useCompanyActions } from '@/components/clients/company-actions';
 import { CompanyDrawer } from '@/components/clients/company-drawer';
 import { LoadError } from '@/components/common/bits';
 import { useDebounced } from '@/components/common/form-state';
@@ -32,16 +33,20 @@ function Companies() {
   const planId = params.get('planId') || null;
   const [search, setSearch] = useState('');
   const [vipOnly, setVipOnly] = useState(false);
-  const [editing, setEditing] = useState<Company | 'new' | null>(null);
+  const [status, setStatus] = useState<CompanyStatus | null>(null);
+  // ?new=1 opens the New company form (e.g. from "Create onboarding link", which needs the company first)
+  const [editing, setEditing] = useState<Company | 'new' | null>(() => (params.get('new') === '1' && can('clients.manage') ? 'new' : null));
   const q = useDebounced(search.trim());
   const plans = usePlans();
   const companies = useCompanies({
     q: q || undefined,
     vipOnly: vipOnly || undefined,
     planId: planId ?? undefined,
+    status: status ?? undefined,
   });
   const list = companies.data ?? [];
-  const filtered = Boolean(q || vipOnly || planId);
+  const filtered = Boolean(q || vipOnly || planId || status);
+  const actions = useCompanyActions({ onEdit: setEditing });
   const setPlan = (id: string | null) => router.replace(id ? `${pathname}?planId=${encodeURIComponent(id)}` : pathname, { scroll: false });
 
   return (
@@ -76,6 +81,15 @@ function Companies() {
               { value: NO_PLAN, label: 'No plan' },
             ]}
           />
+          <Dropdown
+            aria-label="Filter by status"
+            size="sm"
+            className="w-44"
+            noneLabel="All statuses"
+            value={status}
+            onChange={(v) => setStatus(v as CompanyStatus | null)}
+            options={COMPANY_STATUSES.map((s) => ({ value: s, label: COMPANY_STATUS_LABELS[s] }))}
+          />
           <Chip active={vipOnly} onClick={() => setVipOnly((x) => !x)} icon={<Crown />}>
             VIP only
           </Chip>
@@ -84,7 +98,7 @@ function Companies() {
           </p>
         </div>
         {companies.isPending ? (
-          <TableSkeleton label="Loading companies" columns={6} />
+          <TableSkeleton label="Loading companies" columns={8} />
         ) : companies.isError ? (
           <div className="p-5">
             <LoadError error={companies.error} onRetry={() => companies.refetch()} />
@@ -93,7 +107,7 @@ function Companies() {
           <EmptyState
             icon={Building2}
             title={filtered ? 'No companies match' : 'No companies yet'}
-            description={filtered ? 'Try another search, or clear the plan and VIP filters.' : 'Add your first client company.'}
+            description={filtered ? 'Try another search, or clear the plan, status and VIP filters.' : 'Add your first client company.'}
           />
         ) : (
           <Table>
@@ -104,7 +118,11 @@ function Companies() {
                 <TH className="text-right">Open tickets</TH>
                 <TH className="hidden md:table-cell">Plan</TH>
                 <TH className="hidden xl:table-cell">SLA policy</TH>
+                <TH>Status</TH>
                 <TH className="hidden lg:table-cell">Phone</TH>
+                <TH className="w-12">
+                  <span className="sr-only">Actions</span>
+                </TH>
               </tr>
             </THead>
             <tbody>
@@ -119,10 +137,20 @@ function Companies() {
                     </div>
                     {c.domains.length > 0 && <p className="text-[12px] text-muted">{c.domains.join(', ')}</p>}
                     <p className="text-[12px] text-muted md:hidden">
-                      {c.contactCount} contacts · {c.planName ?? 'No plan'}
+                      {c.supportedUsers ? `${c.contactCount} of ${c.supportedUsers} users` : `${c.contactCount} contacts`} · {c.planName ?? 'No plan'}
                     </p>
                   </TD>
-                  <TD className="hidden text-right tabular-nums sm:table-cell">{c.contactCount}</TD>
+                  <TD className="hidden text-right whitespace-nowrap tabular-nums sm:table-cell">
+                    <span className={c.supportedUsers !== null && c.contactCount > c.supportedUsers ? 'font-semibold text-danger-700' : undefined}>
+                      {c.contactCount}
+                    </span>
+                    {c.supportedUsers !== null && (
+                      <span className="text-muted" title={`${c.supportedUsers} supported users`}>
+                        {' '}
+                        / {c.supportedUsers}
+                      </span>
+                    )}
+                  </TD>
                   <TD className="text-right tabular-nums">
                     {c.openTicketCount > 0 ? (
                       <Link href={`/tickets?companyIds=${c.id}`} className="font-semibold text-primary hover:underline">
@@ -141,19 +169,44 @@ function Companies() {
                     ) : (
                       <span className="text-faint">No plan</span>
                     )}
+                    {c.planExpiresOn && (
+                      <p className={c.status === 'expired' ? 'text-[12px] font-semibold text-danger' : 'text-[12px] text-muted'}>
+                        {c.status === 'expired' ? 'Expired' : 'Until'} {formatPlanDate(c.planExpiresOn)}
+                      </p>
+                    )}
                   </TD>
                   <TD className="hidden xl:table-cell">
                     {c.slaPolicyName}
                     {c.slaSource === 'override' && <span className="ml-1.5 text-[12px] text-muted">(override)</span>}
                   </TD>
+                  <TD>
+                    <CompanyStatusBadge status={c.status} size="sm" />
+                  </TD>
                   <TD className="hidden whitespace-nowrap text-muted lg:table-cell">{c.phone ?? '—'}</TD>
+                  <TD className="text-right">
+                    <CompanyMenu company={c} items={actions.itemsFor(c)} />
+                  </TD>
                 </TR>
               ))}
             </tbody>
           </Table>
         )}
       </Card>
-      {editing && <CompanyDrawer company={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
+      {actions.dialogs}
+      {editing && (
+        <CompanyDrawer
+          company={editing === 'new' ? null : editing}
+          onClose={() => {
+            setEditing(null);
+            // Drop ?new=1 so a reload doesn't open the form again
+            if (params.get('new')) {
+              const q = new URLSearchParams(params.toString());
+              q.delete('new');
+              router.replace(q.size ? `${pathname}?${q}` : pathname, { scroll: false });
+            }
+          }}
+        />
+      )}
     </>
   );
 }

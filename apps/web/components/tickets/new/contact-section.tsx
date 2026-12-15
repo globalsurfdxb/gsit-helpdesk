@@ -1,9 +1,10 @@
 'use client';
 
 import type { Contact } from '@helpdesk/api';
-import { Avatar, Badge, Combobox, Field, Input, Toggle, type ComboOption } from '@helpdesk/ui';
+import { Alert, Avatar, Badge, Combobox, Field, Input, Toggle, type ComboOption } from '@helpdesk/ui';
 import { Building2, Crown, Mail, Phone, ShieldCheck } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { companyBlockedNote } from '@/components/clients/company-actions';
 import { useCompany, useContacts } from '@/lib/queries';
 
 export interface NewContact {
@@ -24,46 +25,55 @@ interface ContactSectionProps {
 
 function ContactSummary({ contact }: { contact: Contact }) {
   const company = useCompany(contact.companyId);
+  // The server refuses the ticket too; this says so before the agent fills in the rest
+  const blocked = company.data ? companyBlockedNote(company.data) : null;
   return (
-    <div className="flex items-start gap-3 rounded-lg border border-line bg-subtle px-4 py-3">
-      <Avatar name={contact.name} size={36} />
-      <div className="min-w-0 flex-1 space-y-1 text-[12.5px] text-muted">
-        <p className="flex flex-wrap items-center gap-2 text-[13.5px] font-bold text-heading">
-          {contact.name}
-          {contact.effectiveVip && (
-            <Badge tone="amber" size="sm" icon={<Crown aria-hidden />}>
-              VIP
-            </Badge>
+    <div className="space-y-2">
+      {blocked && (
+        <Alert tone="danger" title={`${company.data!.name} can’t raise new tickets`}>
+          {blocked}
+        </Alert>
+      )}
+      <div className="flex items-start gap-3 rounded-lg border border-line bg-subtle px-4 py-3">
+        <Avatar name={contact.name} size={36} />
+        <div className="min-w-0 flex-1 space-y-1 text-[12.5px] text-muted">
+          <p className="flex flex-wrap items-center gap-2 text-[13.5px] font-bold text-heading">
+            {contact.name}
+            {contact.effectiveVip && (
+              <Badge tone="amber" size="sm" icon={<Crown aria-hidden />}>
+                VIP
+              </Badge>
+            )}
+          </p>
+          {contact.email && (
+            <p className="flex items-center gap-1.5">
+              <Mail aria-hidden className="size-3.5" />
+              {contact.email}
+            </p>
           )}
-        </p>
-        {contact.email && (
-          <p className="flex items-center gap-1.5">
-            <Mail aria-hidden className="size-3.5" />
-            {contact.email}
+          {(contact.phone || contact.whatsapp) && (
+            <p className="flex items-center gap-1.5">
+              <Phone aria-hidden className="size-3.5" />
+              {contact.phone ?? contact.whatsapp}
+            </p>
+          )}
+          {contact.companyName && (
+            <p className="flex items-center gap-1.5">
+              <Building2 aria-hidden className="size-3.5" />
+              {contact.companyName}
+              {company.data?.vip && <Crown aria-label="VIP company" className="size-3.5 text-warning" />}
+            </p>
+          )}
+          {company.data && (
+            <p className="flex items-center gap-1.5">
+              <ShieldCheck aria-hidden className="size-3.5" />
+              {company.data.planName ? `${company.data.planName} · ` : ''}SLA: {company.data.slaPolicyName}
+            </p>
+          )}
+          <p>
+            {contact.openTicketCount} open ticket{contact.openTicketCount === 1 ? '' : 's'}
           </p>
-        )}
-        {(contact.phone || contact.whatsapp) && (
-          <p className="flex items-center gap-1.5">
-            <Phone aria-hidden className="size-3.5" />
-            {contact.phone ?? contact.whatsapp}
-          </p>
-        )}
-        {contact.companyName && (
-          <p className="flex items-center gap-1.5">
-            <Building2 aria-hidden className="size-3.5" />
-            {contact.companyName}
-            {company.data?.vip && <Crown aria-label="VIP company" className="size-3.5 text-warning" />}
-          </p>
-        )}
-        {company.data && (
-          <p className="flex items-center gap-1.5">
-            <ShieldCheck aria-hidden className="size-3.5" />
-            {company.data.planName ? `${company.data.planName} · ` : ''}SLA: {company.data.slaPolicyName}
-          </p>
-        )}
-        <p>
-          {contact.openTicketCount} open ticket{contact.openTicketCount === 1 ? '' : 's'}
-        </p>
+        </div>
       </div>
     </div>
   );

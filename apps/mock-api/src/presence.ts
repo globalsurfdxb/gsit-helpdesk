@@ -53,3 +53,10 @@ export function disconnect(agentId: ID, socketId: string) {
 export function viewersOf(ticketId: ID): TicketViewer[] {
   return [...(tickets.get(ticketId)?.values() ?? [])].map(({ agent, typing: t, since }) => ({ agent, typing: t, since }));
 }
+
+/** Every agent on every ticket page now (for "who is working now") */
+export function allViewers(): { ticketId: ID; viewer: TicketViewer }[] {
+  return [...tickets].flatMap(([ticketId, viewers]) =>
+    [...viewers.values()].map(({ agent, typing: t, since }) => ({ ticketId, viewer: { agent, typing: t, since } })),
+  );
+}

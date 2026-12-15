@@ -30,6 +30,27 @@ export const PERMISSIONS = {
   // Productivity
   'canned.manage_shared': { group: 'Productivity', label: 'Manage shared canned responses', description: 'Create global, group and client canned responses.' },
   'views.share': { group: 'Productivity', label: 'Share saved filters', description: 'Share saved ticket filters with groups or everyone.' },
+  // Performance (everyone always sees their own figures)
+  'performance.view_team': {
+    group: 'Performance',
+    label: 'View team performance',
+    description: 'See the figures of members of your groups who don’t view performance themselves, e.g. a lead and their agents.',
+  },
+  'performance.view_all': {
+    group: 'Performance',
+    label: 'View everyone’s performance',
+    description: 'See the figures of every agent, including leads and admins.',
+  },
+  'performance.live': {
+    group: 'Performance',
+    label: 'See who is working now',
+    description: 'See which tickets the agents you can view have a timer running on, are viewing or are typing on.',
+  },
+  'performance.export': {
+    group: 'Performance',
+    label: 'Export performance',
+    description: 'Download performance reports (Excel or CSV) for the agents you can view.',
+  },
   // Administration
   'admin.fields': { group: 'Administration', label: 'Manage statuses, categories and tags', description: 'Customise ticket fields.' },
   'admin.groups': { group: 'Administration', label: 'Manage groups and assignment', description: 'Edit groups and round-robin rules.' },
@@ -46,7 +67,7 @@ export const PERMISSIONS = {
 export type Permission = keyof typeof PERMISSIONS;
 export const ALL_PERMISSIONS = Object.keys(PERMISSIONS) as Permission[];
 
-export const PERMISSION_GROUPS = ['Tickets', 'Clients', 'Productivity', 'Administration'] as const;
+export const PERMISSION_GROUPS = ['Tickets', 'Clients', 'Productivity', 'Performance', 'Administration'] as const;
 
 /** Default privileges of the built-in roles (editable by a super admin, except Super Admin itself). */
 export const DEFAULT_ROLE_PERMISSIONS: Record<'super_admin' | 'lead' | 'agent', Permission[]> = {
@@ -65,6 +86,9 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<'super_admin' | 'lead' | 'agent', 
     'clients.manage',
     'canned.manage_shared',
     'views.share',
+    'performance.view_team',
+    'performance.live',
+    'performance.export',
     'admin.groups',
   ],
   agent: ['tickets.create', 'tickets.edit', 'tickets.reply'],

@@ -1,4 +1,4 @@
-/** Uploaded files: message attachments and signature images, held in memory. */
+/** Uploaded files: message attachments and signature images. The bytes live in memory or Dropbox (file-store.ts). */
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
 import {
@@ -17,6 +17,7 @@ import type { Ctx } from './access';
 import { fileSecret } from './config';
 import { db, type FileRec } from './db';
 import { invalid, notFound } from './errors';
+import { persistFile } from './file-store';
 
 const isInlineImage = (mime: string) => (INLINE_IMAGE_TYPES as readonly string[]).includes(mime);
 
@@ -110,13 +111,14 @@ export function checkSignature(ctx: Ctx, doc: SignatureDocInput): SignatureDocIn
   };
 }
 
-export function saveUpload(ctx: Ctx, rawName: string, rawType: string, data: Buffer): Attachment {
+export async function saveUpload(ctx: Ctx, rawName: string, rawType: string, data: Buffer): Promise<Attachment> {
   const name = cleanName(rawName);
   const problem = attachmentProblem(name, data.length);
   if (problem) throw invalid(problem);
   const mimeType = /^[\w.+-]+\/[\w.+-]+$/.test(rawType) ? rawType.toLowerCase() : 'application/octet-stream';
   const file: FileRec = { id: `fil_${randomUUID()}`, name, mimeType, size: data.length, data, ownerId: ctx.agent.id, createdAt: new Date().toISOString() };
   db.files.push(file);
+  await persistFile(file);
   return toAttachment(file);
 }
 

@@ -8,7 +8,7 @@ import { StatusBadge } from '@/components/tickets/ticket-badges';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
 import { useApiMutation } from '@/lib/queries';
-import { RadioCards } from './radio-cards';
+import { RadioCards } from '@/components/common/radio-cards';
 
 function MergeForm({ tickets, onClose, onMerged }: { tickets: TicketSummary[]; onClose: () => void; onMerged: () => void }) {
   const router = useRouter();

@@ -10,8 +10,9 @@ export default function manifest(): MetadataRoute.Manifest {
     background_color: '#f4f6fb',
     theme_color: '#131c3a',
     icons: [
-      { src: '/icon.svg', type: 'image/svg+xml', sizes: 'any' },
-      { src: '/apple-icon', type: 'image/png', sizes: '180x180' },
+      // The GS IT icon from gs-it.ae
+      { src: '/icons/icon-192.png', type: 'image/png', sizes: '192x192' },
+      { src: '/icons/icon-512.png', type: 'image/png', sizes: '512x512' },
     ],
   };
 }

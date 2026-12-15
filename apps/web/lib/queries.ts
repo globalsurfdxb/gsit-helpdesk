@@ -5,7 +5,17 @@
  * (reads) or `useApiMutation` (writes), so caching and invalidation stay consistent.
  * Real-time events (lib/realtime.tsx) invalidate the same query keys.
  */
-import { queryKeys, type DashboardQuery, type ID, type OnboardingSubmissionStatus, type TicketListQuery } from '@helpdesk/api';
+import {
+  ApiError,
+  queryKeys,
+  type PerformanceQuery,
+  type ClientUpdateRequestStatus,
+  type CompanyStatus,
+  type DashboardQuery,
+  type ID,
+  type OnboardingSubmissionStatus,
+  type TicketListQuery,
+} from '@helpdesk/api';
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { useToast } from '@helpdesk/ui';
 import { api } from './api';
@@ -71,7 +81,7 @@ export function usePlans() {
   return useQuery({ queryKey: queryKeys.plans, queryFn: api.plans.list, staleTime: LONG, enabled: useSignedIn() });
 }
 
-export function useCompanies(query: { q?: string; vipOnly?: boolean; planId?: string } = {}) {
+export function useCompanies(query: { q?: string; vipOnly?: boolean; planId?: string; status?: CompanyStatus } = {}) {
   return useQuery({
     queryKey: queryKeys.companies.list(query),
     queryFn: () => api.companies.list(query),
@@ -108,6 +118,28 @@ export function useDashboard(query: DashboardQuery) {
     placeholderData: keepPreviousData,
     refetchInterval: 60_000,
     enabled: useSignedIn(),
+  });
+}
+
+/** Agents' figures for a range; refreshes every 15 s while the viewer can see who is working now */
+export function usePerformanceOverview(query: PerformanceQuery, enabled = true, live = false) {
+  return useQuery({
+    queryKey: queryKeys.performance.overview(query),
+    queryFn: () => api.performance.overview(query),
+    placeholderData: keepPreviousData,
+    refetchInterval: live ? 15_000 : 60_000,
+    enabled: useSignedIn() && enabled,
+  });
+}
+
+export function usePerformanceAgent(id: ID | null, query: PerformanceQuery, live = false) {
+  return useQuery({
+    queryKey: queryKeys.performance.agent(id ?? '', query),
+    queryFn: () => api.performance.agent(id!, query),
+    placeholderData: keepPreviousData,
+    refetchInterval: live ? 15_000 : 60_000,
+    enabled: useSignedIn() && !!id,
+    retry: (count, error) => !(error instanceof ApiError && error.status === 404) && count < 2,
   });
 }
 
@@ -169,6 +201,34 @@ export function useOnboardingPendingCount(enabled: boolean) {
   return enabled ? (query.data?.pendingCount ?? 0) : 0;
 }
 
+export function useClientUpdateLinks(query: { companyId?: ID } = {}) {
+  return useQuery({ queryKey: queryKeys.clientUpdates.links(query), queryFn: () => api.clientUpdates.links(query), enabled: useSignedIn() });
+}
+
+export function useClientUpdateRequests(query: { status?: ClientUpdateRequestStatus; companyId?: ID } = {}, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.clientUpdates.requests(query),
+    queryFn: () => api.clientUpdates.requests(query),
+    placeholderData: keepPreviousData,
+    enabled: useSignedIn() && enabled,
+  });
+}
+
+export function useClientUpdateRequest(id: ID | null) {
+  return useQuery({ queryKey: queryKeys.clientUpdates.request(id ?? ''), queryFn: () => api.clientUpdates.request(id!), enabled: useSignedIn() && !!id });
+}
+
+/** Client changes waiting for review, for the badge on the Client updates tab */
+export function useClientUpdatePendingCount(enabled: boolean) {
+  const query = useQuery({
+    queryKey: queryKeys.clientUpdates.requests({ status: 'pending' }),
+    queryFn: () => api.clientUpdates.requests({ status: 'pending' }),
+    staleTime: 60_000,
+    enabled: useSignedIn() && enabled,
+  });
+  return enabled ? (query.data?.pendingCount ?? 0) : 0;
+}
+
 export function useNotifications() {
   return useQuery({ queryKey: queryKeys.notifications.list({}), queryFn: () => api.notifications.list(), staleTime: 30_000, enabled: useSignedIn() });
 }
@@ -185,7 +245,7 @@ export function useApiMutation<TInput, TResult>(
   fn: (input: TInput) => Promise<TResult>,
   options: {
     invalidate?: QueryKey[];
-    success?: string | ((result: TResult) => string);
+    success?: string | ((result: TResult, input: TInput) => string);
     toastErrors?: boolean;
     onSuccess?: (result: TResult, input: TInput) => void;
   } = {},
@@ -196,7 +256,7 @@ export function useApiMutation<TInput, TResult>(
     mutationFn: fn,
     onSuccess: async (result, input) => {
       await Promise.all((options.invalidate ?? []).map((queryKey) => queryClient.invalidateQueries({ queryKey })));
-      if (options.success) toast.success(typeof options.success === 'function' ? options.success(result) : options.success);
+      if (options.success) toast.success(typeof options.success === 'function' ? options.success(result, input) : options.success);
       options.onSuccess?.(result, input);
     },
     onError: (error) => {

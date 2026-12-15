@@ -1,7 +1,8 @@
 'use client';
 
-import { ApiError, formatDate, formatDateTime, formatRelative, timeZoneLabel, type Address, type Contact } from '@helpdesk/api';
+import { ApiError, formatDate, formatDateTime, formatPlanDate, formatRelative, timeZoneLabel, type Address, type Contact } from '@helpdesk/api';
 import {
+  Alert,
   Avatar,
   Button,
   buttonClass,
@@ -24,8 +25,9 @@ import {
 } from '@helpdesk/ui';
 import { ArrowLeft, Inbox, Pencil, Plus, Users } from 'lucide-react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { CompanyMenu, CompanyStatusBadge, companyBlockedNote, useCompanyActions } from '@/components/clients/company-actions';
 import { CompanyDrawer } from '@/components/clients/company-drawer';
 import { ContactDrawer } from '@/components/clients/contact-drawer';
 import { LoadError } from '@/components/common/bits';
@@ -33,6 +35,7 @@ import { CompanyPlanCard } from '@/components/plans/company-plan';
 import { ErrorPage, NotFoundPage } from '@/components/common/states';
 import { PriorityBadge, StatusBadge, VipBadge } from '@/components/tickets/ticket-badges';
 import { useCan } from '@/lib/auth';
+import { ClientUpdateNotice } from '@/components/client-updates/company-notice';
 import { onboardingRequestHref } from '@/lib/nav';
 import { useCompany, useContacts, useTicketList } from '@/lib/queries';
 import { useNow } from '@/lib/use-now';
@@ -56,6 +59,8 @@ export default function CompanyPage() {
   const [editCompany, setEditCompany] = useState(false);
   const [editContact, setEditContact] = useState<Contact | 'new' | null>(null);
   const manage = can('clients.manage');
+  const router = useRouter();
+  const actions = useCompanyActions({ onEdit: () => setEditCompany(true), onDeleted: () => router.replace('/companies') });
 
   if (company.isPending) return <CompanySkeleton />;
   if (company.isError)
@@ -78,17 +83,34 @@ export default function CompanyPage() {
           <span className="inline-flex flex-wrap items-center gap-2.5">
             {c.name}
             {c.vip && <VipBadge size="md" label="VIP company" />}
+            <CompanyStatusBadge status={c.status} />
           </span>
         }
-        description={`${c.planName ?? 'No plan'} · ${c.slaPolicyName} SLA · ${c.contactCount} contacts · ${c.openTicketCount} open tickets`}
+        description={`${c.planName ?? 'No plan'} · ${c.slaPolicyName} SLA · ${c.supportedUsers ? `${c.contactCount} of ${c.supportedUsers} supported users` : `${c.contactCount} contacts`} · ${c.openTicketCount} open tickets`}
         actions={
           manage && (
-            <Button icon={<Pencil />} onClick={() => setEditCompany(true)}>
-              Edit company
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Button icon={<Pencil />} onClick={() => setEditCompany(true)}>
+                Edit company
+              </Button>
+              <CompanyMenu company={c} items={actions.itemsFor(c).filter((i) => i.key !== 'edit')} />
+            </div>
           )
         }
       />
+      {companyBlockedNote(c) && (
+        <Alert tone={c.status === 'expired' ? 'danger' : 'warning'} className="mb-5">
+          {companyBlockedNote(c)}
+          {c.status === 'inactive' && c.statusChange && !c.statusChange.active && (
+            <span className="block text-[12px] opacity-90">
+              Deactivated by {c.statusChange.byName} on {formatDateTime(c.statusChange.at)}
+              {c.statusChange.reason ? `: ${c.statusChange.reason}` : ''}
+            </span>
+          )}
+        </Alert>
+      )}
+      {manage && <ClientUpdateNotice companyId={c.id} />}
+      {actions.dialogs}
 
       <div className="grid gap-5 xl:grid-cols-[360px_1fr] 2xl:grid-cols-[420px_1fr]">
         <Card className="self-start">
@@ -120,6 +142,11 @@ export default function CompanyPage() {
                 )}
               </DescriptionItem>
               <DescriptionItem label="Plan">{c.planName ?? 'No plan'}</DescriptionItem>
+              {c.planId && (
+                <DescriptionItem label="Plan term">
+                  {c.planStartsOn ? formatPlanDate(c.planStartsOn) : 'No start date'} – {c.planExpiresOn ? formatPlanDate(c.planExpiresOn) : 'no end date'}
+                </DescriptionItem>
+              )}
               <DescriptionItem label="SLA policy">{c.slaPolicyName}</DescriptionItem>
               <DescriptionItem label="Time zone">{timeZoneLabel(c.timeZone)}</DescriptionItem>
               <DescriptionItem label="Notes">

@@ -26,7 +26,7 @@ export function PlanSpecList({ plan, className }: { plan: Pick<ServicePlan, 'fea
     <dl className={cn('grid gap-x-6 gap-y-2.5', className)}>
       {plan.features.map((f, i) => (
         <div key={`${f.label}-${i}`} className="grid min-w-0 grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] items-baseline gap-3 text-[12.5px]">
-          <dt className="truncate text-muted">{f.label}</dt>
+          <dt className="min-w-0 break-words text-muted">{f.label}</dt>
           <dd className="min-w-0 font-semibold break-words text-heading">{f.value}</dd>
         </div>
       ))}

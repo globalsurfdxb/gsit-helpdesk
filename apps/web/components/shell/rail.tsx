@@ -64,7 +64,7 @@ export function Rail({ open, onClose }: { open: boolean; onClose: () => void }) 
         <div className="flex h-14 w-full shrink-0 items-center justify-between border-b border-white/7 px-4 lg:justify-center lg:px-0">
           <Link href="/tickets" aria-label="GSIT Helpdesk home" className="flex items-center gap-2.5">
             <GsLogo tone="light" height={20} />
-            <span className="text-[14px] font-bold text-white lg:hidden">GSIT Helpdesk</span>
+            <span className="text-[14px] font-bold text-white lg:hidden">Helpdesk</span>
           </Link>
           <button
             type="button"

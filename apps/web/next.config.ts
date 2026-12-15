@@ -12,12 +12,12 @@ const config: NextConfig = {
   },
   // Lets phones and other devices on the local network use the dev server (http://<mac-ip>:3000)
   allowedDevOrigins: ['192.168.*.*', '10.*.*.*', '172.16.*.*', '172.17.*.*', '*.local'],
-  // Public client onboarding form: the link token is in the URL, so it must never leak through referrers,
+  // Public client forms (onboarding, details update): the link token is in the URL, so it must never leak through referrers,
   // caches, search engines or framing
   async headers() {
     return [
-      {
-        source: '/onboard/:path*',
+      ...['/onboard/:path*', '/update/:path*'].map((source) => ({
+        source,
         headers: [
           { key: 'Referrer-Policy', value: 'no-referrer' },
           { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
@@ -25,7 +25,7 @@ const config: NextConfig = {
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
         ],
-      },
+      })),
     ];
   },
 };

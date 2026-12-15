@@ -1,15 +1,39 @@
 'use client';
 
-import { formatDateTime, formatRelative, queryKeys, type AppNotification, type OnboardingNotification, type UnassignedTicketNotification } from '@helpdesk/api';
+import {
+  formatDateTime,
+  formatPlanDate,
+  formatRelative,
+  planExpiryPhrase,
+  queryKeys,
+  type AppNotification,
+  type ClientUpdateNotification,
+  type OnboardingNotification,
+  type PlanExpiryNotification,
+  type UnassignedTicketNotification,
+} from '@helpdesk/api';
 import { Button, cn, Picker, Skeleton, TONE_TILE, useDismiss } from '@helpdesk/ui';
-import { Bell, BellOff, Building2, CheckCircle2, ChevronDown, TriangleAlert, UserRoundPlus, UserRoundX, XCircle } from 'lucide-react';
+import {
+  Bell,
+  BellOff,
+  Building2,
+  CalendarClock,
+  CalendarX2,
+  CheckCircle2,
+  ChevronDown,
+  FilePen,
+  TriangleAlert,
+  UserRoundPlus,
+  UserRoundX,
+  XCircle,
+} from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useId, useRef, useState } from 'react';
 import { PriorityBadge } from '@/components/tickets/ticket-badges';
 import { useAgentOptions } from '@/components/tickets/list/assignee-cell';
 import { api } from '@/lib/api';
 import { useCan, useMe } from '@/lib/auth';
-import { onboardingRequestHref } from '@/lib/nav';
+import { clientUpdateHref, onboardingRequestHref } from '@/lib/nav';
 import { useApiMutation, useNotifications } from '@/lib/queries';
 import { useNow } from '@/lib/use-now';
 
@@ -59,7 +83,137 @@ interface RowProps<N> {
 
 function NotificationRow(props: RowProps<AppNotification>) {
   const { n } = props;
-  return n.kind === 'onboarding_submitted' ? <OnboardingRow {...props} n={n} /> : <UnassignedRow {...props} n={n} />;
+  if (n.kind === 'onboarding_submitted') return <OnboardingRow {...props} n={n} />;
+  if (n.kind === 'client_update_submitted') return <ClientUpdateRow {...props} n={n} />;
+  if (n.kind === 'plan_expiry') return <PlanExpiryRow {...props} n={n} />;
+  return <UnassignedRow {...props} n={n} />;
+}
+
+const EXPIRY_OUTCOME: Record<NonNullable<PlanExpiryNotification['outcome']>, string> = {
+  renewed: 'Plan renewed',
+  changed: 'Expiry date changed',
+  deactivated: 'Company deactivated',
+  removed: 'No longer applies',
+};
+
+/** A company's plan is about to expire, or has: renew it from the company page */
+function PlanExpiryRow({ n, now, onOpen }: RowProps<PlanExpiryNotification>) {
+  const fresh = needsAttention(n);
+  const href = `/companies/${n.company.id}`;
+  const expired = n.stage === 'expired';
+  const urgent = expired || n.stage === 'd1';
+  const tile = n.outcome ? (n.outcome === 'renewed' ? TONE_TILE.green : TONE_TILE.gray) : urgent ? TONE_TILE.red : TONE_TILE.amber;
+  return (
+    <li
+      className={cn(
+        // A row with an open menu (e.g. Assign) sits above the rows below it, whose action bars are layered too
+        'relative flex gap-3 border-b border-line-soft px-4 py-3 last:border-b-0 has-[[aria-expanded=true]]:z-20',
+        fresh && 'bg-primary-50/45',
+      )}
+    >
+      <span aria-hidden className={cn('mt-0.5 grid size-8 shrink-0 place-items-center rounded-md', tile)}>
+        {n.outcome === 'renewed' ? <CheckCircle2 className="size-4" /> : expired ? <CalendarX2 className="size-4" /> : <CalendarClock className="size-4" />}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="text-[11.5px] font-bold tracking-wide text-primary uppercase">Plan expiry</span>
+          {n.company.planName && <span className="truncate text-[12px] font-bold text-ink-2">{n.company.planName}</span>}
+          <time dateTime={n.createdAt} title={formatDateTime(n.createdAt)} className="ml-auto shrink-0 text-[11.5px] text-faint">
+            {formatRelative(n.createdAt, now)}
+          </time>
+        </div>
+        <Link
+          href={href}
+          onClick={onOpen}
+          className="mt-1 block truncate text-[13px] font-semibold text-heading after:absolute after:inset-0 hover:text-primary"
+        >
+          {n.company.name}
+        </Link>
+        <p className="mt-0.5 text-[12px] text-muted">
+          {expired
+            ? `Expired on ${formatPlanDate(n.expiresOn)}. New tickets are blocked until it is renewed.`
+            : `${planExpiryPhrase(n.daysLeft)} · ${formatPlanDate(n.expiresOn)}`}
+        </p>
+        <div className="relative z-10 mt-2 flex flex-wrap items-center gap-2">
+          {n.outcome ? (
+            <span className={cn('inline-flex items-center gap-1.5 text-[12px] font-semibold', n.outcome === 'renewed' ? 'text-success-700' : 'text-muted')}>
+              {n.outcome === 'renewed' && <CheckCircle2 aria-hidden className="size-3.5" />}
+              {EXPIRY_OUTCOME[n.outcome]}
+            </span>
+          ) : (
+            <Link
+              href={href}
+              onClick={onOpen}
+              className="inline-flex h-7 items-center rounded-md border border-field bg-surface px-2 text-[12px] font-semibold text-primary hover:border-primary/40 hover:bg-primary-50"
+            >
+              Renew plan
+            </Link>
+          )}
+        </div>
+      </div>
+      {fresh && <span aria-label="Unread" className="absolute top-4 right-2 size-1.5 rounded-full bg-primary" />}
+    </li>
+  );
+}
+
+/** An existing client sent changes to their details: review them, or see who decided */
+function ClientUpdateRow({ n, now, onOpen }: RowProps<ClientUpdateNotification>) {
+  const fresh = needsAttention(n);
+  const href = clientUpdateHref(n.request.id);
+  const approved = n.outcome === 'approved';
+  const count = n.request.changeCount;
+  return (
+    <li
+      className={cn(
+        // A row with an open menu (e.g. Assign) sits above the rows below it, whose action bars are layered too
+        'relative flex gap-3 border-b border-line-soft px-4 py-3 last:border-b-0 has-[[aria-expanded=true]]:z-20',
+        fresh && 'bg-primary-50/45',
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn('mt-0.5 grid size-8 shrink-0 place-items-center rounded-md', n.outcome ? (approved ? TONE_TILE.green : TONE_TILE.gray) : TONE_TILE.blue)}
+      >
+        {n.outcome ? approved ? <CheckCircle2 className="size-4" /> : <XCircle className="size-4" /> : <FilePen className="size-4" />}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="text-[11.5px] font-bold tracking-wide text-primary uppercase">Client update</span>
+          <span className="text-[12px] font-bold text-ink-2 tabular-nums">{n.request.reference}</span>
+          <time dateTime={n.createdAt} title={formatDateTime(n.createdAt)} className="ml-auto shrink-0 text-[11.5px] text-faint">
+            {formatRelative(n.createdAt, now)}
+          </time>
+        </div>
+        <Link
+          href={href}
+          onClick={onOpen}
+          className="mt-1 block truncate text-[13px] font-semibold text-heading after:absolute after:inset-0 hover:text-primary"
+        >
+          {n.request.companyName}
+        </Link>
+        <p className="mt-0.5 text-[12px] text-muted">
+          {count === 0 ? 'Confirmed their details, no changes' : `Sent ${count} ${count === 1 ? 'change' : 'changes'} to their details`}
+        </p>
+        <div className="relative z-10 mt-2 flex flex-wrap items-center gap-2">
+          {n.outcome ? (
+            <span className={cn('inline-flex items-center gap-1.5 text-[12px] font-semibold', approved ? 'text-success-700' : 'text-muted')}>
+              {approved ? <CheckCircle2 aria-hidden className="size-3.5" /> : <XCircle aria-hidden className="size-3.5" />}
+              {approved ? 'Approved' : 'Rejected'} by {n.decidedBy?.name ?? 'an agent'}
+            </span>
+          ) : (
+            <Link
+              href={href}
+              onClick={onOpen}
+              className="inline-flex h-7 items-center rounded-md border border-field bg-surface px-2 text-[12px] font-semibold text-primary hover:border-primary/40 hover:bg-primary-50"
+            >
+              Review changes
+            </Link>
+          )}
+        </div>
+      </div>
+      {fresh && <span aria-label="Unread" className="absolute top-4 right-2 size-1.5 rounded-full bg-primary" />}
+    </li>
+  );
 }
 
 /** A client sent the onboarding form: review it, or see who approved or rejected it */
@@ -68,7 +222,13 @@ function OnboardingRow({ n, now, onOpen }: RowProps<OnboardingNotification>) {
   const href = onboardingRequestHref(n.submission.id);
   const approved = n.outcome === 'approved';
   return (
-    <li className={cn('relative flex gap-3 border-b border-line-soft px-4 py-3 last:border-b-0', fresh && 'bg-primary-50/45')}>
+    <li
+      className={cn(
+        // A row with an open menu (e.g. Assign) sits above the rows below it, whose action bars are layered too
+        'relative flex gap-3 border-b border-line-soft px-4 py-3 last:border-b-0 has-[[aria-expanded=true]]:z-20',
+        fresh && 'bg-primary-50/45',
+      )}
+    >
       <span
         aria-hidden
         className={cn('mt-0.5 grid size-8 shrink-0 place-items-center rounded-md', n.outcome ? (approved ? TONE_TILE.green : TONE_TILE.gray) : TONE_TILE.blue)}
@@ -125,7 +285,13 @@ function UnassignedRow({ n, now, onOpen, onRead }: RowProps<UnassignedTicketNoti
   const can = useCan();
   const fresh = needsAttention(n);
   return (
-    <li className={cn('relative flex gap-3 border-b border-line-soft px-4 py-3 last:border-b-0', fresh && 'bg-primary-50/45')}>
+    <li
+      className={cn(
+        // A row with an open menu (e.g. Assign) sits above the rows below it, whose action bars are layered too
+        'relative flex gap-3 border-b border-line-soft px-4 py-3 last:border-b-0 has-[[aria-expanded=true]]:z-20',
+        fresh && 'bg-primary-50/45',
+      )}
+    >
       <span aria-hidden className={cn('mt-0.5 grid size-8 shrink-0 place-items-center rounded-md', n.resolvedAt ? TONE_TILE.green : TONE_TILE.amber)}>
         {n.resolvedAt ? <CheckCircle2 className="size-4" /> : <UserRoundX className="size-4" />}
       </span>
@@ -248,7 +414,9 @@ export function NotificationBell() {
                 <BellOff aria-hidden className="size-5" />
               </span>
               <p className="mt-3 text-[13.5px] font-bold text-heading">You’re all caught up</p>
-              <p className="mt-1 text-[12.5px] text-muted">Tickets that no agent could take, and new client onboarding requests, appear here.</p>
+              <p className="mt-1 text-[12.5px] text-muted">
+                Tickets that no agent could take, new client onboarding requests and changes clients send appear here.
+              </p>
             </div>
           ) : (
             <ul aria-label="Notifications, newest first" className="max-h-[min(480px,70vh)] overflow-y-auto">

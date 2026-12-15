@@ -1,6 +1,6 @@
 'use client';
 
-import { queryKeys, type ID, type TicketViewer } from '@helpdesk/api';
+import { formatPlanDate, planExpiryPhrase, queryKeys, type ID, type TicketViewer } from '@helpdesk/api';
 import { connectAgentSocket, type AgentSocket } from '@helpdesk/api/socket';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
@@ -8,7 +8,7 @@ import { useToast } from '@helpdesk/ui';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { API_URL } from './api';
 import { useAuth } from './auth';
-import { onboardingRequestHref } from './nav';
+import { clientUpdateHref, onboardingRequestHref } from './nav';
 
 interface RealtimeValue {
   connected: boolean;
@@ -113,6 +113,15 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         toast.info(`${n.submission.companyName} sent their onboarding details (${n.submission.reference})`, {
           action: { label: 'Review', onClick: () => router.push(onboardingRequestHref(n.submission.id)) },
         });
+      } else if (n.kind === 'plan_expiry') {
+        const message = `${n.company.name}: plan ${planExpiryPhrase(n.daysLeft).toLowerCase()} (${formatPlanDate(n.expiresOn)})`;
+        const action = { label: 'Open company', onClick: () => router.push(`/companies/${n.company.id}`) };
+        if (n.stage === 'expired' || n.stage === 'd1') toast.error(message, { action });
+        else toast.info(message, { action });
+      } else if (n.kind === 'client_update_submitted') {
+        toast.info(`${n.request.companyName} sent changes to their details (${n.request.reference})`, {
+          action: { label: 'Review', onClick: () => router.push(clientUpdateHref(n.request.id)) },
+        });
       } else {
         toast.info(`${n.ticket.displayId} is unassigned in ${n.group.name}: ${n.reason.toLowerCase()}`, {
           action: { label: 'Open', onClick: () => router.push(`/tickets/${n.ticket.id}`) },
@@ -120,6 +129,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       }
     });
     socket.on('onboarding:changed', () => invalidate(queryKeys.onboarding.all));
+    socket.on('client-updates:changed', () => invalidate(queryKeys.clientUpdates.all));
     socket.on('notification:updated', () => invalidate(queryKeys.notifications.all));
     socket.on('presence:update', ({ ticketId, viewers: list }) => setViewers((prev) => ({ ...prev, [ticketId]: list })));
 

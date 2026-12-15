@@ -18,6 +18,8 @@ export interface ServerEvents {
   'notification:updated': (notification: AppNotification) => void;
   /** Onboarding links or requests changed (sent to agents who manage clients) */
   'onboarding:changed': () => void;
+  /** Client details-update links or requests changed (sent to agents who manage clients) */
+  'client-updates:changed': () => void;
   /** Who is viewing or typing on a ticket (collision detection) */
   'presence:update': (payload: { ticketId: ID; viewers: TicketViewer[] }) => void;
 }

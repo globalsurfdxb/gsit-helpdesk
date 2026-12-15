@@ -9,7 +9,7 @@ import { useCan, useMe } from '@/lib/auth';
 import { apiFieldErrors, check, errorMessage } from '@/lib/errors';
 import { useApiMutation, useGroups } from '@/lib/queries';
 import { groupOptions } from './options';
-import { RadioCards } from './radio-cards';
+import { RadioCards } from '@/components/common/radio-cards';
 
 export interface SaveViewTarget {
   /** Edit this view (name, sharing); otherwise create a new one */

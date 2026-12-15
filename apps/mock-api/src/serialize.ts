@@ -1,5 +1,5 @@
 /** Turns stored records into API payloads, adding computed fields (SLA state, counts, VIP, permissions). */
-import { sortSignatures } from '@helpdesk/api';
+import { companyStatusOf, sortSignatures } from '@helpdesk/api';
 import type {
   SavedSignature,
   ChildStats,
@@ -39,6 +39,7 @@ import { trustedChatUrl } from './integration';
 
 export const displayId = (n: number) => `${CONFIG.ticketPrefix}-${n}`;
 export const onboardingReference = (n: number) => `ONB-${n}`;
+export const clientUpdateReference = (n: number) => `UPD-${n}`;
 
 export function statusOf(id: ID): TicketStatusDef {
   const s = db.statuses.find((x) => x.id === id);
@@ -121,6 +122,7 @@ export function toCompany(rec: CompanyRec): Company {
   return {
     ...c,
     onboarding: companyOnboarding(rec),
+    status: companyStatusOf(rec),
     planName: findPlan(c.planId)?.name ?? null,
     planArchived: Boolean(findPlan(c.planId)?.archived),
     effectiveSlaPolicyId: effectivePolicy(c).id,
@@ -136,6 +138,7 @@ export function toContact(c: ContactRec): Contact {
   return {
     ...c,
     companyName: company?.name ?? null,
+    companyStatus: company ? companyStatusOf(company) : null,
     effectiveVip: c.vip || Boolean(company?.vip),
     openTicketCount: db.tickets.filter((t) => t.requesterId === c.id && !t.mergedIntoId && isActive(t)).length,
   };

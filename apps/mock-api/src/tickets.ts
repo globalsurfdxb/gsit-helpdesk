@@ -7,6 +7,8 @@ import {
   isEmptySignature,
   type SignatureDoc,
   savedViewSchema,
+  companyBlockReason,
+  companyStatusOf,
   type ActivityAction,
   type ActivityChange,
   type ActivityEvent,
@@ -36,7 +38,7 @@ import { alertUnassigned, noAgentReason, resolveUnassigned } from './notificatio
 import { CONFIG, db, seedTickets, type CompanyRec, type ContactRec, type SlaPolicyRec, type TicketRec } from './db';
 import { effectivePolicy } from './plans';
 import { dueTimes, extendDue, formatDue, openPause, pausedWorkingMs, slaClock } from './sla';
-import { conflict, forbidden, invalid, notFound } from './errors';
+import { conflict, forbidden, HttpError, invalid, notFound } from './errors';
 import { attachmentsFor, gsLogoPng, quotePdf, resolveSignature, routerPhotoPng, seedFile } from './files';
 import { rt } from './realtime';
 import { cannedVisible, childrenOf, childStatsOf, displayId, eligibleForRouting, isActive, statusOf, toAgent, toTicket, toTicketSummary } from './serialize';
@@ -301,6 +303,22 @@ function groupFor(text: string): ID {
   return 'grp_desktop';
 }
 
+/**
+ * Inactive companies, and companies whose plan has expired, can't raise new tickets, and neither can their contacts.
+ * Every way in (agents, GS Chat, inbound email and WhatsApp, child tickets) goes through newTicket, which checks this.
+ */
+export function assertCanRaiseTickets(companyId: ID | null) {
+  const company = companyId ? db.companies.find((c) => c.id === companyId) : undefined;
+  const reason = company ? companyBlockReason(company) : null;
+  if (reason) throw new HttpError(409, companyStatusOf(company!) === 'expired' ? 'company_plan_expired' : 'company_inactive', reason);
+}
+
+/** Whether the company (if any) may raise new tickets; the simulator uses it to skip blocked clients */
+export const canRaiseTickets = (companyId: ID | null) => {
+  const company = companyId ? db.companies.find((c) => c.id === companyId) : undefined;
+  return !company || companyStatusOf(company) === 'active';
+};
+
 function matchOrCreateContact(input: { name: string; email?: string; phone?: string }): ContactRec {
   const email = input.email?.toLowerCase() || null;
   const phone = input.phone?.replace(/[^\d+]/g, '') || null;
@@ -310,6 +328,8 @@ function matchOrCreateContact(input: { name: string; email?: string; phone?: str
   if (existing) return existing;
   const domain = email?.split('@')[1];
   const company = domain ? db.companies.find((c) => c.domains.includes(domain)) : undefined;
+  // Checked before the contact is created, so a refused ticket leaves nothing behind
+  assertCanRaiseTickets(company?.id ?? null);
   const contact: ContactRec = {
     id: `con_${randomUUID().slice(0, 8)}`,
     name: input.name,
@@ -342,6 +362,7 @@ function newTicket(input: {
   id?: ID;
 }): TicketRec {
   const created = input.createdAt ?? Date.now();
+  assertCanRaiseTickets(input.requester.companyId);
   const company = input.requester.companyId ? db.companies.find((c) => c.id === input.requester.companyId) : undefined;
   const t: TicketRec = {
     id: input.id ?? `tkt_${randomUUID().slice(0, 8)}`,

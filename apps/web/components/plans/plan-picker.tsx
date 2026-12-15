@@ -44,15 +44,19 @@ export function PlanPicker({
       disabled={disabled}
       width="trigger"
       className="flex w-full"
-      previewWidth={320}
+      previewWidth={300}
       preview={(id) => {
         const plan = plans.find((p) => p.id === id);
-        return plan ? (
-          <PlanSummary plan={plan} />
-        ) : (
-          <div className="text-[12.5px] text-ink-2">
-            <p className="font-semibold text-heading">{NO_PLAN_LABEL}</p>
-            <p className="mt-1 text-muted">The company is billed per job. Choose its SLA policy directly.</p>
+        return (
+          <div className="p-4">
+            {plan ? (
+              <PlanSummary plan={plan} />
+            ) : (
+              <div className="text-[12.5px] text-ink-2">
+                <p className="font-semibold text-heading">{NO_PLAN_LABEL}</p>
+                <p className="mt-1 text-muted">The company is billed per job. Choose its SLA policy directly.</p>
+              </div>
+            )}
           </div>
         );
       }}

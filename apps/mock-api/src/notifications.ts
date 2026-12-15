@@ -4,14 +4,18 @@
  *   waits in the unassigned queue. Resolved once the ticket has an agent.
  * - onboarding_submitted: agents who manage clients are told when a client submits the onboarding
  *   form. Resolved once someone approves or rejects the request.
+ * - client_update_submitted: the same, when an existing client sends corrections to their details.
+ * - plan_expiry: agents who manage clients are told 30, 7 and 1 day before a company's plan expires, and once
+ *   it has expired. Resolved when the plan is renewed or the reminder no longer applies.
  */
 import { randomUUID } from 'node:crypto';
-import type { AppNotification, ID, NotificationList } from '@helpdesk/api';
+import { planDaysLeft, planExpiryStage, type AppNotification, type ID, type NotificationList, type PlanExpiryNotification } from '@helpdesk/api';
 import { effectivePermissions, type Ctx } from './access';
-import { db, type NotificationRec, type TicketRec } from './db';
+import { db, type CompanyRec, type NotificationRec, type TicketRec } from './db';
+import { findPlan } from './plans';
 import { notFound } from './errors';
 import { rt } from './realtime';
-import { displayId, onboardingReference } from './serialize';
+import { clientUpdateReference, displayId, onboardingReference } from './serialize';
 
 const MAX_LISTED = 50;
 const nowIso = () => new Date().toISOString();
@@ -37,6 +41,37 @@ export function toNotification(n: NotificationRec): AppNotification {
       possibleDuplicate: Boolean(n.possibleDuplicate),
       outcome: sub && sub.status !== 'pending' ? sub.status : null,
       decidedBy: sub && sub.status !== 'pending' ? agentRef(sub.decidedById) : null,
+    };
+  }
+  if (n.kind === 'client_update_submitted') {
+    const req = db.clientUpdateRequests.find((x) => x.id === n.requestId);
+    return {
+      ...base,
+      kind: n.kind,
+      request: {
+        id: n.requestId ?? '',
+        reference: req ? clientUpdateReference(req.number) : 'Request',
+        companyName: (req && db.companies.find((c) => c.id === req.companyId)?.name) ?? req?.companyName ?? 'Request no longer available',
+        changeCount: n.changeCount ?? 0,
+      },
+      outcome: req && req.status !== 'pending' ? req.status : null,
+      decidedBy: req && req.status !== 'pending' ? agentRef(req.decidedById) : null,
+    };
+  }
+  if (n.kind === 'plan_expiry') {
+    const company = db.companies.find((c) => c.id === n.companyId);
+    return {
+      ...base,
+      kind: n.kind,
+      company: {
+        id: n.companyId ?? '',
+        name: company?.name ?? 'Company no longer available',
+        planName: findPlan(company?.planId)?.name ?? null,
+      },
+      expiresOn: n.expiresOn ?? '',
+      stage: n.stage ?? 'd30',
+      daysLeft: planDaysLeft(n.expiresOn ?? '', company?.timeZone ?? 'UTC'),
+      outcome: n.outcome ?? null,
     };
   }
   const t = db.tickets.find((x) => x.id === n.ticketId);
@@ -83,6 +118,95 @@ export function resolveOnboarding(submissionId: ID, at = nowIso()) {
     if (n.kind !== 'onboarding_submitted' || n.submissionId !== submissionId || n.resolvedAt) continue;
     n.resolvedAt = at;
     rt.toAgent(n.recipientId, 'notification:updated', toNotification(n));
+  }
+}
+
+/** A client sent corrections to their details: one notification per agent who manages clients */
+export function alertClientUpdateSubmitted(requestId: ID, changeCount: number, at = nowIso()) {
+  for (const agent of clientManagers()) {
+    const n: NotificationRec = {
+      id: `ntf_${randomUUID()}`,
+      recipientId: agent.id,
+      kind: 'client_update_submitted',
+      requestId,
+      changeCount,
+      createdAt: at,
+      readAt: null,
+      resolvedAt: null,
+    };
+    db.notifications.push(n);
+    rt.toAgent(agent.id, 'notification:created', toNotification(n));
+  }
+}
+
+export function resolveClientUpdate(requestId: ID, at = nowIso()) {
+  for (const n of db.notifications) {
+    if (n.kind !== 'client_update_submitted' || n.requestId !== requestId || n.resolvedAt) continue;
+    n.resolvedAt = at;
+    rt.toAgent(n.recipientId, 'notification:updated', toNotification(n));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Plan expiry reminders
+// ---------------------------------------------------------------------------
+
+const isExpiryOf = (n: NotificationRec, company: CompanyRec) => n.kind === 'plan_expiry' && n.companyId === company.id;
+
+/** Why an open reminder no longer applies, or null while it still does */
+function expiryOutcome(n: NotificationRec): PlanExpiryNotification['outcome'] {
+  const company = db.companies.find((c) => c.id === n.companyId);
+  if (!company || !company.planId || !company.planExpiresOn) return 'removed';
+  if (!company.active) return 'deactivated';
+  if (company.planExpiresOn === n.expiresOn) return null;
+  return company.planExpiresOn > (n.expiresOn ?? '') ? 'renewed' : 'changed';
+}
+
+/**
+ * Brings plan expiry reminders up to date. Runs on a timer and whenever a company changes.
+ * - An open reminder whose company was renewed, changed, deactivated or removed is resolved.
+ * - Each active company with an expiry gets the reminder due now (30, 7, 1 day, expired) once per expiry date;
+ *   only the current stage is sent, so a company already 5 days out gets the 7-day reminder and not the 30-day one.
+ * - A newer stage replaces the older reminder for the same expiry date, so each company has one live reminder.
+ */
+export function checkPlanExpiry(now = Date.now()) {
+  const at = new Date(now).toISOString();
+  for (const n of db.notifications) {
+    if (n.kind !== 'plan_expiry' || n.resolvedAt) continue;
+    const outcome = expiryOutcome(n);
+    if (!outcome) continue;
+    n.outcome = outcome;
+    n.resolvedAt = at;
+    rt.toAgent(n.recipientId, 'notification:updated', toNotification(n));
+  }
+
+  for (const company of db.companies) {
+    if (!company.active || !company.planId || !company.planExpiresOn) continue;
+    const expiresOn = company.planExpiresOn;
+    const stage = planExpiryStage(planDaysLeft(expiresOn, company.timeZone, now));
+    if (!stage) continue;
+    const forDate = db.notifications.filter((n) => isExpiryOf(n, company) && n.expiresOn === expiresOn);
+    if (forDate.some((n) => n.stage === stage && !n.resolvedAt)) continue;
+    // Earlier stages for this date, and ones resolved before the company was reactivated or the date restored, make way
+    // (the new reminder's notification:created refreshes each recipient's list)
+    const replaced = new Set(forDate.map((n) => n.id));
+    if (replaced.size) db.notifications = db.notifications.filter((n) => !replaced.has(n.id));
+    for (const agent of clientManagers()) {
+      const n: NotificationRec = {
+        id: `ntf_${randomUUID()}`,
+        recipientId: agent.id,
+        kind: 'plan_expiry',
+        companyId: company.id,
+        expiresOn,
+        stage,
+        outcome: null,
+        createdAt: at,
+        readAt: null,
+        resolvedAt: null,
+      };
+      db.notifications.push(n);
+      rt.toAgent(agent.id, 'notification:created', toNotification(n));
+    }
   }
 }
 

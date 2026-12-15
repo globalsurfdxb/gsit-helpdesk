@@ -4,6 +4,7 @@
  */
 import { z } from 'zod';
 import { timeZoneSchema } from './business-hours';
+import { MAX_SUPPORTED_USERS, normalizeWebsite } from './companies';
 import { ALL_PERMISSIONS, type Permission } from './permissions';
 import {
   ATTACHMENT_LIMITS,
@@ -304,7 +305,35 @@ const domains = z
       .regex(/^[a-z0-9.-]+\.[a-z]{2,}$/, { error: 'Enter domains like example.com' }),
   )
   .max(10, { error: 'Add up to 10 domains' });
-const website = z.union([z.url({ error: 'Enter a full URL, e.g. https://example.com' }), z.literal('').transform(() => null), z.null()]).optional();
+/** "example.com" is fine: https:// is added when no scheme was typed */
+const website = z
+  .union([
+    z.literal('').transform(() => null),
+    z.null(),
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .transform(normalizeWebsite)
+      .pipe(z.url({ protocol: /^https?$/, hostname: z.regexes.domain, error: 'Enter a website, e.g. example.com' })),
+  ])
+  .optional();
+
+const userCountNumber = z
+  .number({ error: 'Enter a whole number' })
+  .int({ error: 'Enter a whole number' })
+  .min(1, { error: 'Enter at least 1' })
+  .max(MAX_SUPPORTED_USERS, { error: `Enter ${MAX_SUPPORTED_USERS.toLocaleString('en-GB')} or fewer` });
+const userCountText = z.string().trim().regex(/^\d+$/, { error: 'Enter a whole number' }).transform(Number).pipe(userCountNumber);
+/** Supported users: a whole number, or empty for no agreed number */
+const optionalUserCount = z
+  .union([z.literal('').transform(() => null), z.null(), userCountNumber, userCountText], { error: 'Enter a whole number' })
+  .optional();
+/** On the onboarding form the client must say how many people we support */
+const requiredUserCount = z.union([userCountNumber, userCountText], { error: 'Enter how many people we will support' });
+
+const planDate = z.union([z.iso.date({ error: 'Enter a valid date' }), z.literal('').transform(() => null), z.null()]).optional();
 
 export const companySchema = z
   .object({
@@ -318,17 +347,41 @@ export const companySchema = z
     vip: z.boolean(),
     planId: id.nullable(),
     planNotes: optionalText(200),
+    /** Plan term (YYYY-MM-DD). After the expiry date the company is blocked from raising tickets until renewed. */
+    planStartsOn: planDate,
+    planExpiresOn: planDate,
     /** Required without a plan; with a plan, only to override the plan's policy */
     slaPolicyId: id.nullable(),
     notes: optionalText(2000),
+    /** How many people at the company we support; empty for no agreed number */
+    supportedUsers: optionalUserCount,
+    /** Refuse contacts beyond supportedUsers (otherwise they are allowed after a warning) */
+    enforceSupportedUsers: z.boolean().optional(),
   })
-  .refine((c) => c.planId || c.slaPolicyId, { error: 'Choose a plan or an SLA policy', path: ['slaPolicyId'] });
+  .refine((c) => c.planId || c.slaPolicyId, { error: 'Choose a plan or an SLA policy', path: ['slaPolicyId'] })
+  .refine((c) => !c.planStartsOn || !c.planExpiresOn || c.planExpiresOn > c.planStartsOn, {
+    error: 'The expiry date must be after the start date',
+    path: ['planExpiresOn'],
+  });
 export type CompanyInput = z.input<typeof companySchema>;
+
+/** Activate or deactivate a company by hand */
+export const companyActiveSchema = z
+  .object({
+    active: z.boolean(),
+    reason: optionalText(200),
+  })
+  .strict();
+export type CompanyActiveInput = z.input<typeof companyActiveSchema>;
+
+/** Deleting a company needs the typed phrase "sudo delete <company name>"; the server checks it too */
+export const deleteCompanySchema = z.object({ confirm: z.string().max(200) }).strict();
+export type DeleteCompanyInput = z.input<typeof deleteCompanySchema>;
 
 export const contactSchema = z
   .object({
     name: text('Name', 80),
-    email: z.union([email, z.literal('').transform(() => null), z.null()]).optional(),
+    email: z.string({ error: 'Enter an email address' }).trim().min(1, { error: 'Enter an email address' }).pipe(email),
     otherEmails: z.array(email).max(5),
     phone: optionalPhone,
     whatsapp: optionalPhone,
@@ -336,7 +389,8 @@ export const contactSchema = z
     companyId: id.nullable(),
     vip: z.boolean(),
   })
-  .refine((c) => c.email || c.phone || c.whatsapp, { error: 'Add an email, phone or WhatsApp number', path: ['email'] });
+  .refine((c) => !c.otherEmails.includes(c.email), { error: 'Other emails can’t repeat the main email', path: ['otherEmails'] })
+  .refine((c) => new Set(c.otherEmails).size === c.otherEmails.length, { error: 'Each email can be added once', path: ['otherEmails'] });
 export type ContactInput = z.input<typeof contactSchema>;
 
 // ---------------------------------------------------------------------------
@@ -439,7 +493,7 @@ export type RoutingRuleInput = z.infer<typeof routingRuleSchema>;
 
 /** Admin: a single-use link to the public onboarding form */
 export const onboardingLinkSchema = z.object({
-  clientName: optionalText(120),
+  companyId: z.string({ error: 'Choose a company' }).min(1, { error: 'Choose a company' }),
   email: z.union([email, z.literal('').transform(() => null), z.null()]).optional(),
   expiryDays: z.union(ONBOARDING_EXPIRY_DAYS.map((d) => z.literal(d)) as [z.ZodLiteral<3>, z.ZodLiteral<7>, z.ZodLiteral<14>], {
     error: 'Choose 3, 7 or 14 days',
@@ -459,6 +513,9 @@ const onboardingContactSchema = onboardingContactFields.refine((c) => c.email ||
   error: 'Add an email, phone or WhatsApp number',
   path: ['email'],
 });
+/** One other contact, as the form and a spreadsheet import check it */
+export const onboardingContactRowSchema = onboardingContactSchema;
+
 /** The main contact needs an email address: it is where the team replies */
 const onboardingPrimaryContactSchema = onboardingContactFields.extend({
   email: z.string({ error: 'Enter an email address' }).trim().min(1, { error: 'Enter an email address' }).pipe(email),
@@ -485,7 +542,7 @@ const uniqueEmails = (contacts: { email?: string | null }[], ctx: z.RefinementCt
 /** Public form: what a client submits. `fax` is a honeypot that people never see or fill in. */
 export const onboardingSubmissionSchema = z
   .object({
-    company: onboardingCompanySchema,
+    company: onboardingCompanySchema.extend({ supportedUsers: requiredUserCount }),
     primaryContact: onboardingPrimaryContactSchema,
     contacts: z.array(onboardingContactSchema).max(MAX_ONBOARDING_CONTACTS, { error: `Add up to ${MAX_ONBOARDING_CONTACTS} more contacts` }),
     notes: optionalText(1000),
@@ -500,7 +557,12 @@ export type OnboardingSubmissionData = z.output<typeof onboardingSubmissionSchem
 export const onboardingApproveSchema = z
   .discriminatedUnion('target', [
     z.object({ target: z.literal('new_company'), company: companySchema }),
-    z.object({ target: z.literal('existing_company'), companyId: id }),
+    z.object({
+      target: z.literal('existing_company'),
+      companyId: id,
+      /** Also apply the company details the client sent (name, website, phone, domains, address) */
+      updateCompany: z.boolean().optional(),
+    }),
   ])
   .and(
     z.object({
@@ -518,6 +580,47 @@ export const onboardingRejectSchema = z.object({ reason: text('Reason', 500) });
 export type OnboardingRejectInput = z.infer<typeof onboardingRejectSchema>;
 
 export const onboardingListQuerySchema = z.object({ status: z.enum(ONBOARDING_SUBMISSION_STATUSES).optional() });
+
+// ---------------------------------------------------------------------------
+// Client details updates
+// ---------------------------------------------------------------------------
+
+/** Admin: a single-use link that lets an existing client correct their details */
+export const clientUpdateLinkSchema = onboardingLinkSchema;
+export type ClientUpdateLinkInput = z.input<typeof clientUpdateLinkSchema>;
+
+/** Refs the form got with the company's contacts, e.g. "c3". New contacts have none. */
+const contactRef = z.union([z.string().regex(/^c\d{1,4}$/, { error: 'Unknown contact' }), z.null()]).optional();
+
+/** Public form: the client's corrected company details and full contact list. `fax` is a honeypot. */
+export const clientUpdateSubmissionSchema = z
+  .object({
+    company: onboardingCompanySchema,
+    contacts: z
+      .array(onboardingContactSchema.and(z.object({ ref: contactRef })))
+      .min(1, { error: 'Keep at least one contact' })
+      .max(MAX_ONBOARDING_CONTACTS + 1, { error: `Add up to ${MAX_ONBOARDING_CONTACTS + 1} contacts` }),
+    notes: optionalText(1000),
+    confirmed: z.literal(true, { error: 'Please confirm these details are correct' }),
+    fax: z.string().max(200).optional(),
+  })
+  .superRefine((v, ctx) => {
+    uniqueEmails(v.contacts, ctx, (i) => ['contacts', i, 'email']);
+    const refs = new Set<string>();
+    v.contacts.forEach((c, i) => {
+      if (!c.ref) return;
+      if (refs.has(c.ref)) ctx.addIssue({ code: 'custom', message: 'This contact is listed twice', path: ['contacts', i, 'name'] });
+      refs.add(c.ref);
+    });
+  });
+export type ClientUpdateSubmissionInput = z.input<typeof clientUpdateSubmissionSchema>;
+export type ClientUpdateSubmissionData = z.output<typeof clientUpdateSubmissionSchema>;
+
+/** Admin: the changes to apply, by key. Changes left out are not made. */
+export const clientUpdateApproveSchema = z.object({ apply: z.array(z.string().max(40)).max(1000) }).strict();
+export type ClientUpdateApproveInput = z.infer<typeof clientUpdateApproveSchema>;
+
+export const clientUpdateListQuerySchema = z.object({ status: z.enum(ONBOARDING_SUBMISSION_STATUSES).optional(), companyId: id.optional() });
 
 // ---------------------------------------------------------------------------
 // Helpers

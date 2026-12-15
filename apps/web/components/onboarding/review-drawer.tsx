@@ -5,12 +5,15 @@ import {
   formatRelative,
   onboardingApproveSchema,
   queryKeys,
+  supportedUsersCheck,
+  supportedUsersMessage,
   type OnboardingApproveInput,
   type OnboardingContactData,
+  type OnboardingData,
   type OnboardingSubmission,
 } from '@helpdesk/api';
 import { Alert, Badge, Button, Checkbox, Combobox, ConfirmDialog, Drawer, Field, FormSkeleton, IconButton, Input, Textarea } from '@helpdesk/ui';
-import { Building2, CheckCircle2, Plus, Trash2, TriangleAlert, XCircle } from 'lucide-react';
+import { ArrowRight, Building2, CheckCircle2, Plus, Trash2, TriangleAlert, XCircle } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -18,8 +21,9 @@ import { CompanyFields, useCompanyForm, type CompanyFormModel } from '@/componen
 import { FormGrid, FormSection, LoadError, SaveError, SegmentedRadio } from '@/components/common/bits';
 import { api } from '@/lib/api';
 import { apiFieldErrors, check } from '@/lib/errors';
-import { useApiMutation, useCompanies, useOnboardingSubmission } from '@/lib/queries';
+import { useApiMutation, useCompanies, useCompany, useOnboardingSubmission } from '@/lib/queries';
 import { useNow } from '@/lib/use-now';
+import { typedCount } from './public-form-parts';
 
 type Target = 'new_company' | 'existing_company';
 type ContactRow = { name: string; email: string; phone: string; whatsapp: string; jobTitle: string; vip: boolean };
@@ -67,7 +71,7 @@ function SubmittedLine({ sub }: { sub: OnboardingSubmission }) {
   return (
     <>
       Sent {formatRelative(sub.submittedAt, now)} through a link {sub.link.createdBy.name} created
-      {sub.link.clientName ? ` for ${sub.link.clientName}` : ''}.
+      {sub.link.company || sub.link.clientName ? ` for ${sub.link.company?.name ?? sub.link.clientName}` : ''}.
     </>
   );
 }
@@ -201,11 +205,15 @@ function PendingReview({ sub, onClose }: { sub: OnboardingSubmission; onClose: (
     state: c.address.state,
     country: c.address.country,
     postalCode: c.address.postalCode,
+    supportedUsers: c.supportedUsers ? String(c.supportedUsers) : '',
   });
+  // Links are made for a company created first: the request goes into that company
+  const linked = sub.link.company;
   const duplicateCompany = sub.duplicates.companies[0]?.id ?? null;
-  // A request that matches a company most likely belongs to it
-  const [target, setTarget] = useState<Target>(duplicateCompany ? 'existing_company' : 'new_company');
-  const [existingId, setExistingId] = useState<string | null>(duplicateCompany);
+  // An older request without a company that matches one most likely belongs to it
+  const [target, setTarget] = useState<Target>(linked || duplicateCompany ? 'existing_company' : 'new_company');
+  const [existingId, setExistingId] = useState<string | null>(linked?.id ?? duplicateCompany);
+  const [updateCompany, setUpdateCompany] = useState(Boolean(linked));
   const [rows, setRows] = useState<ContactRow[]>(() => [sub.data.primaryContact, ...sub.data.contacts].map(toRow));
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
   const [rejecting, setRejecting] = useState(false);
@@ -218,9 +226,9 @@ function PendingReview({ sub, onClose }: { sub: OnboardingSubmission; onClose: (
   const approve = useApiMutation((input: OnboardingApproveInput) => api.onboarding.approve(sub.id, input), {
     invalidate,
     toastErrors: false,
-    success: (s) =>
+    success: (s, input) =>
       s.approvedAs === 'existing_company'
-        ? `${sub.reference} approved · contacts added to ${s.company?.name}`
+        ? `${sub.reference} approved · contacts added to ${s.company?.name}${input.target === 'existing_company' && input.updateCompany ? ' and details updated' : ''}`
         : `${sub.reference} approved · ${s.company?.name} created`,
     onSuccess: (s) => {
       onClose();
@@ -234,6 +242,20 @@ function PendingReview({ sub, onClose }: { sub: OnboardingSubmission; onClose: (
     onSuccess: onClose,
   });
 
+  // Supported users after approval: the company's number, or the client's when their details are applied
+  const existingCompany = target === 'existing_company' ? companies.data?.find((x) => x.id === existingId) : undefined;
+  const limitTerms = existingCompany
+    ? {
+        supportedUsers: updateCompany && c.supportedUsers ? c.supportedUsers : existingCompany.supportedUsers,
+        enforceSupportedUsers: existingCompany.enforceSupportedUsers,
+      }
+    : target === 'new_company'
+      ? { supportedUsers: typedCount(model.form.values.supportedUsers), enforceSupportedUsers: model.form.values.enforceSupportedUsers }
+      : null;
+  const limitBase = existingCompany?.contactCount ?? 0;
+  const limitName = existingCompany?.name ?? (model.form.values.name || c.name);
+  const limit = limitTerms ? supportedUsersCheck(limitTerms, limitBase + rows.length) : 'ok';
+
   const errors = { ...apiFieldErrors(approve.error), ...clientErrors };
   const companyErr = { ...companyErrors(errors), ...model.form.errors };
   const busy = approve.isPending || reject.isPending;
@@ -241,7 +263,7 @@ function PendingReview({ sub, onClose }: { sub: OnboardingSubmission; onClose: (
   const onApprove = () => {
     const contacts = rows.map((r) => ({ ...r }));
     const input: OnboardingApproveInput =
-      target === 'new_company' ? { target, company: model.toInput(), contacts } : { target, companyId: existingId ?? '', contacts };
+      target === 'new_company' ? { target, company: model.toInput(), contacts } : { target, companyId: existingId ?? '', contacts, updateCompany };
     const result = check(onboardingApproveSchema, input);
     if (!result.ok) {
       setClientErrors(target === 'existing_company' && !existingId ? { ...result.errors, companyId: 'Choose a company' } : result.errors);
@@ -278,59 +300,78 @@ function PendingReview({ sub, onClose }: { sub: OnboardingSubmission; onClose: (
             <Button onClick={onClose} disabled={busy}>
               Close
             </Button>
-            <Button type="submit" variant="primary" icon={<CheckCircle2 />} loading={approve.isPending}>
+            <Button type="submit" variant="primary" icon={<CheckCircle2 />} loading={approve.isPending} disabled={limit === 'blocked'}>
               {target === 'new_company' ? 'Approve and create' : 'Approve and add contacts'}
             </Button>
           </>
         }
       >
-        <div className="mb-6 space-y-4">
-          <SaveError error={approve.error} />
-          <Duplicates sub={sub} />
-          <ClientNotes sub={sub} />
-          <SegmentedRadio
-            legend="On approval"
-            name="target"
-            value={target}
-            onChange={(t) => {
-              setTarget(t);
-              approve.reset();
-            }}
-            options={[
-              { value: 'new_company', label: 'New company' },
-              { value: 'existing_company', label: 'Existing company' },
-            ]}
-          />
-        </div>
+        {(approve.error || !linked || sub.data.notes || sub.duplicates.companies.length > 0 || sub.duplicates.contacts.length > 0) && (
+          <div className="mb-6 space-y-4">
+            <SaveError error={approve.error} />
+            <Duplicates sub={sub} />
+            <ClientNotes sub={sub} />
+            {!linked && (
+              <SegmentedRadio
+                legend="On approval"
+                name="target"
+                value={target}
+                onChange={(t) => {
+                  setTarget(t);
+                  approve.reset();
+                }}
+                options={[
+                  { value: 'new_company', label: 'New company' },
+                  { value: 'existing_company', label: 'Existing company' },
+                ]}
+              />
+            )}
+          </div>
+        )}
         {target === 'new_company' ? (
           <CompanyFields
             model={model}
             errors={companyErr}
-            supportTitle="Support terms (set by you)"
+            termsNote="Users, plan, service level and priority are set by you. The client never sees them."
             notesHint="Visible to agents only. The client never sees this."
           />
         ) : (
-          <FormSection title="Existing company">
-            <Field label="Company" required error={errors.companyId}>
-              <Combobox
-                aria-label="Company"
-                options={(companies.data ?? []).map((x) => ({ value: x.id, label: x.name, description: x.domains.join(', ') || undefined }))}
-                value={existingId}
-                onChange={(id) => {
-                  setExistingId(id);
-                  setClientErrors((e) => {
-                    const next = { ...e };
-                    delete next.companyId;
-                    return next;
-                  });
-                }}
-                placeholder={companies.isPending ? 'Loading…' : 'Choose a company'}
-              />
-            </Field>
-            <p className="text-[12.5px] text-muted">The company’s details and plan stay as they are. Only the contacts below are added.</p>
+          <FormSection title={linked ? 'Company' : 'Existing company'}>
+            {linked ? (
+              <p className="text-[13px]">
+                The link was sent for{' '}
+                <Link href={`/companies/${linked.id}`} target="_blank" className="font-semibold text-primary hover:underline">
+                  {linked.name}
+                </Link>
+                . The contacts below are added to it.
+              </p>
+            ) : (
+              <Field label="Company" required error={errors.companyId}>
+                <Combobox
+                  aria-label="Company"
+                  options={(companies.data ?? []).map((x) => ({ value: x.id, label: x.name, description: x.domains.join(', ') || undefined }))}
+                  value={existingId}
+                  onChange={(id) => {
+                    setExistingId(id);
+                    setClientErrors((e) => {
+                      const next = { ...e };
+                      delete next.companyId;
+                      return next;
+                    });
+                  }}
+                  placeholder={companies.isPending ? 'Loading…' : 'Choose a company'}
+                />
+              </Field>
+            )}
+            {existingId && <CompanyDetailsUpdate companyId={existingId} sent={c} checked={updateCompany} onChange={setUpdateCompany} />}
           </FormSection>
         )}
         <FormSection title="Contacts" description="Edit or remove contacts before approving. Each one is added to the company.">
+          {limitTerms && limit !== 'ok' && (
+            <Alert tone={limit === 'blocked' ? 'danger' : 'warning'} title={limit === 'blocked' ? 'Too many contacts to approve' : 'Over the supported users'}>
+              {supportedUsersMessage(limitName, limitTerms, limitBase, rows.length).replace('This makes', 'Approving makes')}
+            </Alert>
+          )}
           <ContactsEditor
             rows={rows}
             onChange={(r) => {
@@ -373,6 +414,71 @@ function PendingReview({ sub, onClose }: { sub: OnboardingSubmission; onClose: (
         <SaveError error={reject.error} />
       </ConfirmDialog>
     </>
+  );
+}
+
+const addressText = (a: OnboardingData['company']['address']) =>
+  [a.line1, a.line2, a.city, a.state, a.postalCode, a.country]
+    .map((x) => x?.trim())
+    .filter(Boolean)
+    .join(', ');
+
+/** The company's details now against what the client sent, and whether to apply them. Plan, SLA, VIP and notes never change here. */
+function CompanyDetailsUpdate({
+  companyId,
+  sent,
+  checked,
+  onChange,
+}: {
+  companyId: string;
+  sent: OnboardingData['company'];
+  checked: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  const company = useCompany(companyId);
+  const now = company.data;
+  if (!now) return null;
+  const rows = [
+    { label: 'Company name', current: now.name, proposed: sent.name },
+    { label: 'Website', current: now.website ?? '', proposed: sent.website ?? '' },
+    { label: 'Main phone', current: now.phone ?? '', proposed: sent.phone ?? '' },
+    {
+      label: 'Email domains',
+      current: now.domains.join(', '),
+      proposed: sent.domains.join(', '),
+      same: [...now.domains].sort().join() === [...sent.domains].sort().join(),
+    },
+    { label: 'Address', current: addressText(now.address), proposed: addressText(sent.address) },
+    {
+      label: 'Supported users',
+      current: now.supportedUsers ? String(now.supportedUsers) : '',
+      proposed: sent.supportedUsers ? String(sent.supportedUsers) : '',
+      // Older requests didn't ask, and their empty answer never clears the company's number
+      same: !sent.supportedUsers || sent.supportedUsers === now.supportedUsers,
+    },
+  ].filter((r) => !(r.same ?? r.current.trim() === r.proposed.trim()));
+  if (!rows.length) return <p className="text-[12.5px] text-muted">The company details the client sent match {now.name}. Plan and terms stay as they are.</p>;
+  return (
+    <div className="grid gap-3 rounded-md border border-line-soft px-3.5 py-3">
+      <Checkbox
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        label={`Update ${now.name}’s details with what the client sent`}
+        description="Plan, SLA, VIP, status and notes stay as they are."
+      />
+      <ul className="grid gap-2 pl-7">
+        {rows.map((r) => (
+          <li key={r.label} className="min-w-0">
+            <p className="text-[12px] font-semibold text-muted">{r.label}</p>
+            <p className="flex flex-wrap items-baseline gap-x-2 text-[13px] [overflow-wrap:anywhere]">
+              <span className="text-muted line-through decoration-faint">{r.current || '—'}</span>
+              <ArrowRight aria-label="changes to" className="size-3.5 shrink-0 self-center text-faint" />
+              <span className={checked ? 'font-semibold text-heading' : 'text-muted'}>{r.proposed || '—'}</span>
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

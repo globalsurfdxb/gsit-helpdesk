@@ -1,6 +1,19 @@
 /** Agents, roles, groups, clients, ticket fields, saved views, canned responses and profile. */
 import { randomUUID } from 'node:crypto';
-import { AVAILABILITY_LABELS, PERMISSIONS, signatureFromText, timeZoneForCountry, type Permission } from '@helpdesk/api';
+import {
+  AVAILABILITY_LABELS,
+  companyStatusOf,
+  deleteCompanyPhrase,
+  PERMISSIONS,
+  signatureFromText,
+  supportedUsersCheck,
+  supportedUsersMessage,
+  timeZoneForCountry,
+  type SupportedUsersTerms,
+  type CompanyActiveInput,
+  type CompanyStatus,
+  type Permission,
+} from '@helpdesk/api';
 import type {
   AgentInput,
   Availability,
@@ -20,10 +33,11 @@ import type {
 } from '@helpdesk/api';
 import { endSessions, isSuperAdmin, requirePermission, SUPER_ADMIN_ROLE, type Ctx } from './access';
 import { db, type AgentRec, type CannedRec, type CompanyRec, type ContactRec, type ViewRec } from './db';
-import { conflict, forbidden, invalid, notFound } from './errors';
+import { conflict, forbidden, HttpError, invalid, notFound } from './errors';
 import { rt } from './realtime';
 import { cannedVisible, canEditCanned, toAgent, toCanned, toCompany, toContact, toMe, toRole, toRoutingRule, toTag, toView } from './serialize';
 import { drainUnassigned, recalculateCompanySla, stopTimer, syncAllSlaPauses } from './tickets';
+import { checkPlanExpiry } from './notifications';
 import { effectivePolicy, findPlan, findPolicy } from './plans';
 
 const nowIso = () => new Date().toISOString();
@@ -263,12 +277,13 @@ export function updateRouting(ctx: Ctx, groupId: ID, input: RoutingRuleInput) {
 // Clients
 // ---------------------------------------------------------------------------
 
-/** planId filters by plan; "none" lists companies without one */
-export function listCompanies(query: { q?: string; vipOnly?: boolean; planId?: string }) {
+/** planId filters by plan; "none" lists companies without one. status: active, inactive or expired. */
+export function listCompanies(query: { q?: string; vipOnly?: boolean; planId?: string; status?: CompanyStatus }) {
   const q = query.q?.trim().toLowerCase();
   const plan = query.planId === 'none' ? null : query.planId;
   return db.companies
     .filter((c) => (!query.vipOnly || c.vip) && (query.planId === undefined || c.planId === plan))
+    .filter((c) => !query.status || companyStatusOf(c) === query.status)
     .filter((c) => !q || `${c.name} ${c.domains.join(' ')}`.toLowerCase().includes(q))
     .sort((a, b) => a.name.localeCompare(b.name))
     .map(toCompany);
@@ -280,7 +295,7 @@ export function getCompany(id: ID) {
   return toCompany(c);
 }
 
-export type CompanyData = CompanyInput & { name: string; planId: ID | null; slaPolicyId: ID | null };
+export type CompanyData = Omit<CompanyInput, 'supportedUsers'> & { name: string; planId: ID | null; slaPolicyId: ID | null; supportedUsers?: number | null };
 
 export function checkCompany(input: CompanyData, existing?: CompanyRec) {
   const id = existing?.id;
@@ -296,7 +311,8 @@ export function checkCompany(input: CompanyData, existing?: CompanyRec) {
   if (input.slaPolicyId && !findPolicy(input.slaPolicyId)) throw invalid('SLA policy not found', { slaPolicyId: 'Not found' });
 }
 
-export const companyFields = (input: CompanyData): Omit<CompanyRec, 'id' | 'createdAt' | 'planHistory'> => ({
+/** The fields an edit sets. Active / inactive is changed only through setCompanyActive. */
+export const companyFields = (input: CompanyData): Omit<CompanyRec, 'id' | 'createdAt' | 'planHistory' | 'active' | 'statusChange'> => ({
   name: input.name,
   domains: input.domains,
   phone: input.phone ?? null,
@@ -306,9 +322,40 @@ export const companyFields = (input: CompanyData): Omit<CompanyRec, 'id' | 'crea
   vip: input.vip,
   planId: input.planId,
   planNotes: input.planId ? (input.planNotes ?? null) : null,
+  // A term belongs to a plan: without one there is nothing to expire
+  planStartsOn: input.planId ? (input.planStartsOn ?? null) : null,
+  planExpiresOn: input.planId ? (input.planExpiresOn ?? null) : null,
   slaPolicyId: input.slaPolicyId,
   notes: input.notes ?? null,
+  supportedUsers: input.supportedUsers ?? null,
+  // Enforcing needs a number to enforce
+  enforceSupportedUsers: input.supportedUsers ? Boolean(input.enforceSupportedUsers) : false,
 });
+
+/**
+ * Refuses contacts that would take an enforcing company over its supported users. Contacts already
+ * there are never removed, and a company that allows going over only gets a warning in the forms.
+ * `removing` counts contacts leaving the company in the same step; `terms` replaces the company's own.
+ */
+export function assertSupportedUsers(
+  company: Pick<CompanyRec, 'id' | 'name'>,
+  terms: SupportedUsersTerms,
+  adding: number,
+  opts: { removing?: number; fields?: Record<string, string> } = {},
+) {
+  if (adding <= 0) return;
+  const current = db.contacts.filter((c) => c.companyId === company.id).length - (opts.removing ?? 0);
+  if (supportedUsersCheck(terms, current + adding) === 'blocked') {
+    throw new HttpError(409, 'supported_users_exceeded', supportedUsersMessage(company.name, terms, current, adding), opts.fields);
+  }
+}
+
+/** Contacts joining a company: a new contact, or one moved from elsewhere */
+function checkContactLimit(input: ContactData, previousCompanyId: ID | null) {
+  if (!input.companyId || input.companyId === previousCompanyId) return;
+  const company = db.companies.find((c) => c.id === input.companyId);
+  if (company) assertSupportedUsers(company, company, 1, { fields: { companyId: 'Over this company’s supported users' } });
+}
 
 export const planChange = (ctx: Ctx, from: ID | null, to: ID | null) => ({
   at: nowIso(),
@@ -323,10 +370,13 @@ export function createCompany(ctx: Ctx, input: CompanyData) {
   const company: CompanyRec = {
     id: newId('cmp'),
     ...companyFields(input),
+    active: true,
+    statusChange: null,
     planHistory: input.planId ? [planChange(ctx, null, input.planId)] : [],
     createdAt: nowIso(),
   };
   db.companies.push(company);
+  checkPlanExpiry();
   rt.toAgents('config:changed', 'clients');
   return toCompany(company);
 }
@@ -344,8 +394,50 @@ export function updateCompany(ctx: Ctx, id: ID, input: CompanyData) {
   if (fromPlan !== company.planId) company.planHistory.unshift(planChange(ctx, fromPlan, company.planId));
   const clockChanged = fromPolicy.id !== effectivePolicy(company).id || fromTimeZone !== company.timeZone;
   const recalculatedTickets = clockChanged ? recalculateCompanySla(company, { policy: fromPolicy, timeZone: fromTimeZone }, ctx) : 0;
+  checkPlanExpiry();
   rt.toAgents('config:changed', 'clients');
   return { ...toCompany(company), recalculatedTickets };
+}
+
+/** Switches a company on or off. While off (or after its plan expires) it and its contacts can't raise new tickets. */
+export function setCompanyActive(ctx: Ctx, id: ID, input: CompanyActiveInput & { active: boolean }) {
+  requirePermission(ctx, 'clients.manage');
+  const company = db.companies.find((c) => c.id === id);
+  if (!company) throw notFound('Company');
+  if (company.active !== input.active) {
+    company.active = input.active;
+    company.statusChange = { active: input.active, at: nowIso(), byName: ctx.agent.name, reason: input.reason ?? null };
+    checkPlanExpiry();
+    rt.toAgents('config:changed', 'clients');
+  }
+  return toCompany(company);
+}
+
+/**
+ * Deletes a company. Only a Super Admin, and only with the typed phrase "sudo delete <name>".
+ * Contacts stay, without a company. Tickets stay with their full history, no longer linked to a company.
+ * Canned responses written for this company only are removed; saved filters stop filtering by it.
+ */
+export function deleteCompany(ctx: Ctx, id: ID, input: { confirm: string }) {
+  if (!isSuperAdmin(ctx.agent)) throw forbidden('Only a Super Admin can delete a company');
+  const company = db.companies.find((c) => c.id === id);
+  if (!company) throw notFound('Company');
+  const phrase = deleteCompanyPhrase(company.name);
+  if (input.confirm.trim() !== phrase) throw invalid(`Type “${phrase}” to confirm`, { confirm: `Type “${phrase}” exactly` });
+
+  let contactsUnlinked = 0;
+  for (const c of db.contacts) if (c.companyId === id) ((c.companyId = null), contactsUnlinked++);
+  let ticketsKept = 0;
+  for (const t of db.tickets) if (t.companyId === id) ((t.companyId = null), ticketsKept++);
+  const cannedBefore = db.canned.length;
+  db.canned = db.canned.filter((r) => r.companyId !== id);
+  for (const v of db.views) if (v.filters.companyIds?.includes(id)) v.filters.companyIds = v.filters.companyIds.filter((x) => x !== id);
+  db.companies = db.companies.filter((c) => c.id !== id);
+  checkPlanExpiry();
+  rt.toAgents('config:changed', 'clients');
+  rt.toAgents('config:changed', 'canned');
+  rt.toAgents('config:changed', 'views');
+  return { contactsUnlinked, ticketsKept, cannedRemoved: cannedBefore - db.canned.length };
 }
 
 export function listContacts(query: { q?: string; companyId?: ID; vipOnly?: boolean }) {
@@ -367,16 +459,19 @@ export function getContact(id: ID) {
   return toContact(c);
 }
 
-export function checkContact(input: ContactInput, id?: ID) {
+/** Contacts made by the admin form always have an email; ones from an approved onboarding may not. */
+export type ContactData = Omit<ContactInput, 'email'> & { email?: string | null };
+
+export function checkContact(input: ContactData, id?: ID) {
   if (input.companyId && !db.companies.some((c) => c.id === input.companyId)) throw invalid('Company not found', { companyId: 'Not found' });
-  const emails = [input.email, ...input.otherEmails].filter(Boolean) as string[];
-  for (const e of emails) {
+  for (const e of [input.email, ...input.otherEmails].filter((x): x is string => Boolean(x))) {
     const owner = db.contacts.find((c) => c.id !== id && (c.email === e || c.otherEmails.includes(e)));
-    if (owner) throw conflict(`${e} already belongs to ${owner.name}`, { email: `Already used by ${owner.name}` });
+    if (owner)
+      throw conflict(`${e} already belongs to ${owner.name}`, { [e === input.email ? 'email' : 'otherEmails']: `${e} is already used by ${owner.name}` });
   }
 }
 
-export const contactFields = (input: ContactInput & { name: string }): Omit<ContactRec, 'id' | 'createdAt'> => ({
+export const contactFields = (input: ContactData & { name: string }): Omit<ContactRec, 'id' | 'createdAt'> => ({
   name: input.name,
   email: input.email ?? null,
   otherEmails: input.otherEmails,
@@ -390,6 +485,7 @@ export const contactFields = (input: ContactInput & { name: string }): Omit<Cont
 export function createContact(ctx: Ctx, input: ContactInput & { name: string }) {
   requirePermission(ctx, 'clients.manage');
   checkContact(input);
+  checkContactLimit(input, null);
   const contact: ContactRec = { id: newId('con'), ...contactFields(input), createdAt: nowIso() };
   db.contacts.push(contact);
   rt.toAgents('config:changed', 'clients');
@@ -401,6 +497,7 @@ export function updateContact(ctx: Ctx, id: ID, input: ContactInput & { name: st
   const contact = db.contacts.find((c) => c.id === id);
   if (!contact) throw notFound('Contact');
   checkContact(input, id);
+  checkContactLimit(input, contact.companyId);
   Object.assign(contact, contactFields(input));
   // Open tickets follow the contact's company
   for (const t of db.tickets) if (t.requesterId === id) t.companyId = contact.companyId;

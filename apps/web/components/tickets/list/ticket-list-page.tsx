@@ -142,9 +142,9 @@ export function TicketListPage() {
               {filterCount > 0 && <CountPill active={!filtersOpen}>{filterCount}</CountPill>}
             </Button>
             {can('tickets.export') && (
-              <IconButton variant="secondary" label="Export tickets" onClick={openExport} disabled={!tickets.data?.total}>
-                <Download />
-              </IconButton>
+              <Button icon={<Download />} onClick={openExport} disabled={!tickets.data?.total} title="Export tickets">
+                Export
+              </Button>
             )}
           </div>
         </div>

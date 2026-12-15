@@ -14,7 +14,11 @@ import {
   type CannedAction,
   type CannedScope,
   type NotificationKind,
+  type PlanExpiryNotification,
+  type PlanExpiryStage,
   type OnboardingData,
+  type ClientUpdateChange,
+  type ClientUpdateData,
   type Category,
   type ConversationItem,
   type ExternalRef,
@@ -87,7 +91,8 @@ export interface FileRec {
   name: string;
   mimeType: string;
   size: number;
-  data: Buffer;
+  /** The bytes, or null once they are in Dropbox (see file-store.ts) */
+  data: Buffer | null;
   ownerId: ID;
   createdAt: string;
 }
@@ -110,10 +115,20 @@ export interface CompanyRec {
   vip: boolean;
   planId: ID | null;
   planNotes: string | null;
+  /** Plan term, YYYY-MM-DD (null when open-ended). After the expiry date the company can't raise tickets until renewed. */
+  planStartsOn: string | null;
+  planExpiresOn: string | null;
+  /** Switched off by an agent: no new tickets for the company or its contacts */
+  active: boolean;
+  statusChange: { active: boolean; at: string; byName: string; reason: string | null } | null;
   /** Required without a plan; with a plan it overrides the plan's policy */
   slaPolicyId: ID | null;
   planHistory: PlanChange[];
   notes: string | null;
+  /** How many people at the company we support; null when no number was agreed */
+  supportedUsers: number | null;
+  /** Refuse contacts beyond supportedUsers (otherwise allowed after a warning) */
+  enforceSupportedUsers: boolean;
   /** The onboarding request whose approval created the company */
   onboardingSubmissionId?: ID;
   createdAt: string;
@@ -234,12 +249,22 @@ export interface NotificationRec {
   // onboarding_submitted
   submissionId?: ID;
   possibleDuplicate?: boolean;
+  // client_update_submitted
+  requestId?: ID;
+  changeCount?: number;
+  // plan_expiry
+  companyId?: ID;
+  expiresOn?: string;
+  stage?: PlanExpiryStage;
+  outcome?: PlanExpiryNotification['outcome'];
 }
 
 /** A single-use link to the public onboarding form. The token itself is never stored, only its SHA-256 hash. */
 export interface OnboardingLinkRec {
   id: ID;
   tokenHash: string;
+  /** The company an agent created first; null on older links */
+  companyId: ID | null;
   clientName: string | null;
   email: string | null;
   note: string | null;
@@ -266,6 +291,57 @@ export interface OnboardingSubmissionRec {
   rejectReason: string | null;
   companyId: ID | null;
   approvedAs: 'new_company' | 'existing_company' | null;
+}
+
+/** What the client saw on the update form: the company's details and contacts, each contact with its ref */
+export interface ClientUpdateSnapshot extends ClientUpdateData {
+  /** ref -> contact id */
+  refs: Record<string, ID>;
+}
+
+/** A single-use link that shows a client their company's details to correct. Only the token's SHA-256 hash is stored. */
+export interface ClientUpdateLinkRec {
+  id: ID;
+  tokenHash: string;
+  companyId: ID;
+  email: string | null;
+  note: string | null;
+  expiryDays: number;
+  createdById: ID;
+  createdAt: string;
+  expiresAt: string;
+  openedAt: string | null;
+  submittedAt: string | null;
+  revokedAt: string | null;
+  requestId: ID | null;
+  /** Taken each time the client opens the form; the base the changes are compared with */
+  snapshot: ClientUpdateSnapshot | null;
+  /** Every contact ever shown on this link keeps its ref (ref -> contact id) */
+  refs: Record<string, ID>;
+  nextRef: number;
+}
+
+export interface ClientUpdateRequestRec {
+  id: ID;
+  number: number;
+  linkId: ID;
+  companyId: ID;
+  companyName: string;
+  /** What the client saw */
+  base: ClientUpdateSnapshot;
+  /** What the client sent */
+  data: ClientUpdateData;
+  notes: string | null;
+  submittedAt: string;
+  ip: string | null;
+  userAgent: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  decidedAt: string | null;
+  decidedById: ID | null;
+  rejectReason: string | null;
+  /** Fixed when decided: the changes as they stood then */
+  decidedChanges: ClientUpdateChange[] | null;
+  applied: string[];
 }
 
 export interface RoutingRec {
@@ -463,6 +539,8 @@ const joined = (planName: string, daysAgo: number): PlanChange[] => [
 // ---------------------------------------------------------------------------
 
 const now = Date.now();
+/** Seed plan terms: a date this many days from today (YYYY-MM-DD) */
+export const planDay = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 const minutesAgo = (m: number) => new Date(now - m * 60_000).toISOString();
 
 let signatureSeq = 0;
@@ -659,9 +737,15 @@ export const db = {
       vip: true,
       planId: 'plan_enterprise',
       planNotes: 'Includes the Jebel Ali and Al Quoz warehouses',
+      planStartsOn: planDay(-35),
+      planExpiresOn: planDay(330),
+      active: true,
+      statusChange: null,
       slaPolicyId: null,
       planHistory: joined('Enterprise 360 AMC', 400),
       notes: 'Dispatch runs 24/7. Escalate outages to Ajmal.',
+      supportedUsers: 30,
+      enforceSupportedUsers: false,
       createdAt: minutesAgo(60 * 24 * 400),
     },
     {
@@ -675,9 +759,15 @@ export const db = {
       vip: false,
       planId: 'plan_essential',
       planNotes: null,
+      planStartsOn: planDay(-300),
+      planExpiresOn: planDay(65),
+      active: true,
+      statusChange: null,
       slaPolicyId: null,
       planHistory: joined('Essential 360 AMC', 300),
       notes: null,
+      supportedUsers: 4,
+      enforceSupportedUsers: true,
       createdAt: minutesAgo(60 * 24 * 300),
     },
     {
@@ -691,9 +781,15 @@ export const db = {
       vip: false,
       planId: null,
       planNotes: null,
+      planStartsOn: null,
+      planExpiresOn: null,
+      active: true,
+      statusChange: null,
       slaPolicyId: 'sla_standard',
       planHistory: [],
       notes: null,
+      supportedUsers: null,
+      enforceSupportedUsers: false,
       createdAt: minutesAgo(60 * 24 * 200),
     },
     {
@@ -714,9 +810,15 @@ export const db = {
       vip: true,
       planId: 'plan_enterprise',
       planNotes: null,
+      planStartsOn: planDay(-150),
+      planExpiresOn: planDay(215),
+      active: true,
+      statusChange: null,
       slaPolicyId: null,
       planHistory: joined('Enterprise 360 AMC', 150),
       notes: 'Large CAD files – check SharePoint sync limits first.',
+      supportedUsers: null,
+      enforceSupportedUsers: false,
       createdAt: minutesAgo(60 * 24 * 150),
     },
     {
@@ -730,9 +832,15 @@ export const db = {
       vip: false,
       planId: 'plan_business',
       planNotes: '2 sites: Trade Centre and Marina',
+      planStartsOn: planDay(-90),
+      planExpiresOn: planDay(12),
+      active: true,
+      statusChange: null,
       slaPolicyId: null,
       planHistory: joined('Business 360 AMC', 90),
       notes: null,
+      supportedUsers: 3,
+      enforceSupportedUsers: false,
       createdAt: minutesAgo(60 * 24 * 90),
     },
   ] as CompanyRec[],
@@ -1849,6 +1957,9 @@ export const db = {
   onboardingLinks: [] as OnboardingLinkRec[],
   onboardingSubmissions: [] as OnboardingSubmissionRec[],
   nextOnboardingNumber: 1001,
+  clientUpdateLinks: [] as ClientUpdateLinkRec[],
+  clientUpdateRequests: [] as ClientUpdateRequestRec[],
+  nextClientUpdateNumber: 1001,
   timeEntries: [] as TimeEntry[],
   /** agentId -> running time entry id */
   runningTimers: new Map<ID, ID>(),

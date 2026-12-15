@@ -17,6 +17,9 @@ import {
   cannedResponseSchema,
   categorySchema,
   companySchema,
+  companyActiveSchema,
+  deleteCompanySchema,
+  COMPANY_STATUSES,
   planOrderSchema,
   planSchema,
   slaPolicySchema,
@@ -25,12 +28,18 @@ import {
   createChildrenSchema,
   createTicketSchema,
   dashboardQuerySchema,
+  performanceExportSchema,
+  performanceQuerySchema,
   linkChildSchema,
   exportSchema,
   groupSchema,
   loginSchema,
   manualTimeSchema,
   mergeSchema,
+  clientUpdateApproveSchema,
+  clientUpdateLinkSchema,
+  clientUpdateListQuerySchema,
+  clientUpdateSubmissionSchema,
   onboardingApproveSchema,
   onboardingLinkSchema,
   onboardingListQuerySchema,
@@ -58,10 +67,12 @@ import { dashboardSummary } from './dashboard';
 import { clientFollowUps, CONFIG, db, inboundTemplates } from './db';
 import * as notifications from './notifications';
 import * as onboarding from './onboarding';
+import * as clientUpdates from './client-updates';
+import * as performance from './performance';
 import { rateLimit } from './rate-limit';
 import * as plans from './plans';
 import { recalculateCompanySla } from './tickets';
-import { HttpError, validate } from './errors';
+import { HttpError, invalid, validate } from './errors';
 import { exportTickets } from './export';
 import * as files from './files';
 import * as integration from './integration';
@@ -70,6 +81,7 @@ import * as presence from './presence';
 import { bindRealtime, rt } from './realtime';
 import { toAgent, toMe, toRole, toRoutingRule } from './serialize';
 import * as tickets from './tickets';
+import { checkFileStorage, fileStorageLabel, fileStorageProblems, readFile, StorageUnavailableError } from './file-store';
 
 const PORT = Number(process.env.PORT ?? 4000);
 const LATENCY_MS = Number(process.env.MOCK_LATENCY_MS ?? 150);
@@ -108,7 +120,8 @@ publicApi.use((_req, res, next) => {
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow' });
   next();
 });
-publicApi.use(express.json({ limit: '20kb' }));
+// Room for the longest form: 100 other contacts and the notes
+publicApi.use(express.json({ limit: '96kb' }));
 const publicRoute =
   (handler: (req: Request) => unknown, status = 200) =>
   async (req: Request, res: Response, next: NextFunction) => {
@@ -129,6 +142,24 @@ publicApi.post(
   publicRoute(
     (req) =>
       onboarding.submitPublic(param(req, 'token'), validate(onboardingSubmissionSchema, req.body), {
+        ip: req.ip ?? null,
+        userAgent: req.header('user-agent') ?? null,
+      }),
+    201,
+  ),
+);
+// Details-update form for an existing client: same protections, its own limits
+publicApi.get(
+  '/client-updates/:token',
+  rateLimit({ name: 'client-update-view', limit: 20, windowMs: 60_000, message: 'Too many requests. Please wait a minute and try again.' }),
+  publicRoute((req) => clientUpdates.publicLink(param(req, 'token'))),
+);
+publicApi.post(
+  '/client-updates/:token',
+  rateLimit({ name: 'client-update-submit', limit: 5, windowMs: 60 * 60_000, message: 'Too many submissions from your network. Please try again in an hour.' }),
+  publicRoute(
+    (req) =>
+      clientUpdates.submitPublic(param(req, 'token'), validate(clientUpdateSubmissionSchema, req.body), {
         ip: req.ip ?? null,
         userAgent: req.header('user-agent') ?? null,
       }),
@@ -269,6 +300,21 @@ api.get(
   ),
 );
 
+// Performance: visibility is decided per agent inside the module (own figures always; team or everyone by privilege)
+const performanceQuery = (req: Request) => validate(performanceQuerySchema, { range: optionalQuery(req, 'range') ?? 'today' });
+api.get(
+  '/performance',
+  route((req, ctx) => performance.overview(ctx, performanceQuery(req))),
+);
+api.get(
+  '/performance/live',
+  route((_req, ctx) => performance.live(ctx)),
+);
+api.get(
+  '/performance/agents/:id',
+  route((req, ctx) => performance.agentDetail(ctx, param(req, 'id'), performanceQuery(req))),
+);
+
 // ---------------------------------------------------------------------------
 // Me
 // ---------------------------------------------------------------------------
@@ -337,6 +383,16 @@ api.post(
   '/tickets/merge',
   route((req, ctx) => tickets.mergeTickets(ctx, validate(mergeSchema, req.body))),
 );
+api.post('/performance/export', async (req, res, next) => {
+  try {
+    const file = await performance.exportPerformance(ctxOf(req), validate(performanceExportSchema, req.body));
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
+    res.send(file.body);
+  } catch (err) {
+    next(err);
+  }
+});
 api.post('/tickets/export', async (req, res, next) => {
   try {
     const file = await exportTickets(ctxOf(req), validate(exportSchema, req.body));
@@ -393,7 +449,20 @@ api.get('/files/:id/:name', (req, res, next) => {
   try {
     if (!files.fileLinkValid(param(req, 'id'), req.query.exp, req.query.sig)) throw new HttpError(404, 'not_found', 'File not found');
     const { file, headers } = files.fileForDownload(param(req, 'id'));
-    res.set(headers).send(file.data);
+    readFile(file).then(
+      (body) => {
+        if (!body) return next(new HttpError(404, 'not_found', 'File not found'));
+        res.set(headers);
+        if (Buffer.isBuffer(body)) return void res.send(body);
+        // A stream from Dropbox: a failure halfway ends the response rather than hanging it
+        body.on('error', () => res.destroy());
+        body.pipe(res);
+      },
+      (err: unknown) =>
+        next(
+          err instanceof StorageUnavailableError ? new HttpError(503, 'storage_unavailable', 'The file is temporarily unavailable. Try again shortly.') : err,
+        ),
+    );
   } catch (err) {
     next(err);
   }
@@ -487,9 +556,24 @@ api.delete(
 // Clients
 // ---------------------------------------------------------------------------
 
+/** ?status=active|inactive|expired; anything else is a 422 */
+function companyStatusQuery(value: string | undefined) {
+  if (value === undefined) return undefined;
+  const parsed = z.enum(COMPANY_STATUSES).safeParse(value);
+  if (!parsed.success) throw invalid('Unknown status', { status: 'Use active, inactive or expired' });
+  return parsed.data;
+}
+
 api.get(
   '/companies',
-  route((req) => admin.listCompanies({ q: optionalQuery(req, 'q'), vipOnly: req.query.vipOnly === 'true', planId: optionalQuery(req, 'planId') })),
+  route((req) =>
+    admin.listCompanies({
+      q: optionalQuery(req, 'q'),
+      vipOnly: req.query.vipOnly === 'true',
+      planId: optionalQuery(req, 'planId'),
+      status: companyStatusQuery(optionalQuery(req, 'status')),
+    }),
+  ),
 );
 api.get(
   '/companies/:id',
@@ -502,6 +586,14 @@ api.post(
 api.put(
   '/companies/:id',
   route((req, ctx) => admin.updateCompany(ctx, param(req, 'id'), validate(companySchema, req.body))),
+);
+api.post(
+  '/companies/:id/active',
+  route((req, ctx) => admin.setCompanyActive(ctx, param(req, 'id'), validate(companyActiveSchema, req.body))),
+);
+api.delete(
+  '/companies/:id',
+  route((req, ctx) => admin.deleteCompany(ctx, param(req, 'id'), validate(deleteCompanySchema, req.body))),
 );
 
 // ---------------------------------------------------------------------------
@@ -539,6 +631,48 @@ api.post(
 api.post(
   '/onboarding/submissions/:id/reject',
   route((req, ctx) => onboarding.reject(ctx, param(req, 'id'), validate(onboardingRejectSchema, req.body))),
+);
+
+// ---------------------------------------------------------------------------
+// Client details updates (links and review)
+// ---------------------------------------------------------------------------
+
+api.get(
+  '/client-updates/links',
+  route((req, ctx) => clientUpdates.listLinks(ctx, validate(clientUpdateListQuerySchema, { companyId: optionalQuery(req, 'companyId') }))),
+);
+api.post(
+  '/client-updates/links',
+  route((req, ctx) => clientUpdates.createLink(ctx, validate(clientUpdateLinkSchema, req.body))),
+);
+api.post(
+  '/client-updates/links/:id/revoke',
+  route((req, ctx) => clientUpdates.revokeLink(ctx, param(req, 'id'))),
+);
+api.post(
+  '/client-updates/links/:id/regenerate',
+  route((req, ctx) => clientUpdates.regenerateLink(ctx, param(req, 'id'))),
+);
+api.get(
+  '/client-updates/requests',
+  route((req, ctx) =>
+    clientUpdates.listRequests(
+      ctx,
+      validate(clientUpdateListQuerySchema, { status: optionalQuery(req, 'status'), companyId: optionalQuery(req, 'companyId') }),
+    ),
+  ),
+);
+api.get(
+  '/client-updates/requests/:id',
+  route((req, ctx) => clientUpdates.getRequest(ctx, param(req, 'id'))),
+);
+api.post(
+  '/client-updates/requests/:id/approve',
+  route((req, ctx) => clientUpdates.approve(ctx, param(req, 'id'), validate(clientUpdateApproveSchema, req.body))),
+);
+api.post(
+  '/client-updates/requests/:id/reject',
+  route((req, ctx) => clientUpdates.reject(ctx, param(req, 'id'), validate(onboardingRejectSchema, req.body))),
 );
 
 api.get(
@@ -832,8 +966,9 @@ const pick = <T>(items: readonly T[]): T => items[Math.floor(Math.random() * ite
 function simulateInbound() {
   if (Math.random() < 0.55) {
     const template = pick(inboundTemplates);
-    const contact = pick(db.contacts.filter((c) => (template.source === 'email' ? c.email : (c.phone ?? c.whatsapp))));
-    tickets.ingestNewTicket({ contact, ...template });
+    // Inactive and expired companies' contacts are skipped: their tickets would be refused
+    const contact = pick(db.contacts.filter((c) => (template.source === 'email' ? c.email : (c.phone ?? c.whatsapp)) && tickets.canRaiseTickets(c.companyId)));
+    if (contact) tickets.ingestNewTicket({ contact, ...template });
   } else {
     const active = db.tickets.filter((t) => !t.mergedIntoId && db.statuses.find((s) => s.id === t.statusId)?.category !== 'closed');
     if (active.length) tickets.ingestClientReply(pick(active).id, pick(clientFollowUps));
@@ -851,19 +986,31 @@ if (production && problems.length) {
   console.error(`Refusing to start in production. Set these environment variables: ${problems.join(', ')}`);
   process.exit(1);
 }
+// File storage asked for but not configured: never start and silently keep files in memory
+const storageProblems = fileStorageProblems();
+if (storageProblems.length) {
+  console.error(`Refusing to start. Set these file storage variables: ${storageProblems.join(', ')}`);
+  process.exit(1);
+}
 setInterval(sweepSessions, 5 * 60_000).unref();
 
 tickets.seedTicketData();
 integration.seedChatTicket();
 integration.startIntegration();
 const demoOnboardingToken = onboarding.seedOnboarding();
+clientUpdates.seedClientUpdates();
 setInterval(tickets.checkSlaBreaches, 30_000);
 setInterval(admin.expireLeave, 15_000);
+// Plan expiry reminders: now for the seeded companies, then every 15 minutes to catch each company's new day
+notifications.checkPlanExpiry();
+setInterval(() => notifications.checkPlanExpiry(), 15 * 60_000);
 if (SIMULATE) setInterval(simulateInbound, 75_000);
 
 http.listen(PORT, () => {
   console.log(`GSIT Helpdesk mock API on http://localhost:${PORT}/api/v1 (Socket.IO on the same port)`);
   if (SIMULATE) console.log('Simulator on: inbound email and WhatsApp every 75 seconds');
+  if (fileStorageLabel() === 'memory') console.log('File storage: memory (set FILE_STORAGE=dropbox to hold uploaded files in Dropbox instead)');
+  else void checkFileStorage();
   // Secrets never go to production logs
   if (!production) {
     console.log(`Demo password for every account: ${CONFIG.demoPassword}`);

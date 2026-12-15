@@ -146,3 +146,32 @@ export function SegmentedRadio<V extends string>({
     </fieldset>
   );
 }
+
+/** One part of a drawer form: a card with an icon, a title and what it covers. */
+export function FormPanel({
+  icon,
+  title,
+  description,
+  children,
+  className,
+}: {
+  icon: ReactNode;
+  title: string;
+  description?: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <fieldset className={cn('min-w-0 rounded-lg border border-line bg-surface', className)}>
+      <legend className="sr-only">{title}</legend>
+      <div aria-hidden className="flex items-start gap-3 border-b border-line-soft px-4 py-3">
+        <span className="grid size-8 shrink-0 place-items-center rounded-md bg-primary-50 text-primary [&_svg]:size-4">{icon}</span>
+        <span className="min-w-0">
+          <span className="block text-[13.5px] font-bold text-heading">{title}</span>
+          {description && <span className="mt-0.5 block text-[12px] text-muted">{description}</span>}
+        </span>
+      </div>
+      <div className="space-y-4 px-4 py-4">{children}</div>
+    </fieldset>
+  );
+}

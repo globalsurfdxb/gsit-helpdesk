@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { api } from '@/lib/api';
 import { saveBlob } from '@/lib/download';
 import { check, errorMessage } from '@/lib/errors';
-import { RadioCards } from './radio-cards';
+import { RadioCards } from '@/components/common/radio-cards';
 
 const ALL_COLUMNS = Object.keys(EXPORT_COLUMNS) as ExportColumn[];
 const DEFAULT_COLUMNS: ExportColumn[] = ['displayId', 'subject', 'status', 'priority', 'requester', 'company', 'assignee', 'group', 'createdAt', 'slaState'];

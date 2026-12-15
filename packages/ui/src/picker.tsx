@@ -46,7 +46,7 @@ export interface PickerProps {
    * e.g. a signature at real size. Receives the option's value; null for the noneLabel option.
    */
   preview?: (value: string | null) => ReactNode;
-  /** Width of the preview beside the list, in px */
+  /** Width of the preview beside the list, in px. With width "trigger", taken out of the trigger's width when it fits. */
   previewWidth?: number;
 }
 
@@ -109,7 +109,10 @@ export function Picker({
     const height = panelRef.current?.offsetHeight ?? 0;
     const below = window.innerHeight - rect.bottom;
     const up = below < height + 8 && rect.top > below;
-    const list = width === 'trigger' ? Math.max(200, rect.width) : width;
+    // "trigger" with a preview: list and preview share the trigger's width when both fit, so the panel stays
+    // inside the trigger's container (e.g. a drawer) instead of spilling over the page
+    const shared = width === 'trigger' && !!preview && rect.width >= 200 + previewWidth;
+    const list = shared ? rect.width - previewWidth : width === 'trigger' ? Math.max(200, rect.width) : width;
     // The preview sits beside the list when it fits, otherwise below it
     const side = !!preview && window.innerWidth - 16 >= list + previewWidth;
     const w = side ? list + previewWidth : list;
@@ -117,7 +120,9 @@ export function Picker({
     setBeside(side);
     const left = align === 'end' ? rect.right - w : rect.left;
     const x = Math.min(Math.max(8, left), window.innerWidth - w - 8);
-    setPosition(up ? { left: x, bottom: window.innerHeight - rect.top + 6, width: w } : { left: x, top: rect.bottom + 6, width: w });
+    // Never taller than the room on the chosen side: the panel scrolls instead of running off screen
+    const maxHeight = Math.max(160, (up ? rect.top : window.innerHeight - rect.bottom) - 14);
+    setPosition(up ? { left: x, bottom: window.innerHeight - rect.top + 6, width: w, maxHeight } : { left: x, top: rect.bottom + 6, width: w, maxHeight });
   }, [align, width, preview, previewWidth]);
 
   useEffect(() => {
@@ -220,7 +225,10 @@ export function Picker({
         <div
           ref={panelRef}
           style={position}
-          className={cn('fixed z-[80] animate-pop-in overflow-hidden rounded-lg border border-line bg-surface shadow-pop', preview && beside && 'flex')}
+          className={cn(
+            'fixed z-[80] animate-pop-in overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface shadow-pop',
+            preview && beside && 'flex',
+          )}
         >
           <div style={preview && beside ? { width: listWidth } : undefined} className="min-w-0 shrink-0">
             {searchable && (

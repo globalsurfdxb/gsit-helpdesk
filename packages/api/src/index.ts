@@ -9,4 +9,7 @@ export * from './templates';
 export * from './signature';
 export * from './plans';
 export * from './business-hours';
+export * from './companies';
+export * from './contact-import';
 export * from './dashboard';
+export * from './performance';

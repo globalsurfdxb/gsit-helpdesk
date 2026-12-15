@@ -4,6 +4,7 @@ import {
   ClipboardList,
   Inbox,
   KeyRound,
+  Gauge,
   LayoutDashboard,
   LayoutGrid,
   MessageSquareText,
@@ -27,7 +28,7 @@ export interface ScopeTab {
   description?: string;
   icon?: LucideIcon;
   /** Shows a count next to the label, e.g. requests waiting for review */
-  badge?: 'onboarding';
+  badge?: 'onboarding' | 'client-updates';
 }
 
 export interface Section {
@@ -52,7 +53,7 @@ export const SECTIONS: Section[] = [
   {
     key: 'tickets',
     label: 'Tickets',
-    title: 'GSIT Helpdesk',
+    title: 'Helpdesk',
     href: '/tickets',
     icon: Inbox,
     match: ['/tickets'],
@@ -68,6 +69,16 @@ export const SECTIONS: Section[] = [
     tabs: [],
   },
   {
+    // Everyone sees their own figures; team and everyone's figures, and who is working now, by privilege
+    key: 'performance',
+    label: 'Performance',
+    title: 'Performance',
+    href: '/performance',
+    icon: Gauge,
+    match: ['/performance'],
+    tabs: [],
+  },
+  {
     key: 'clients',
     label: 'Clients',
     title: 'Clients',
@@ -78,6 +89,7 @@ export const SECTIONS: Section[] = [
       { href: '/companies', label: 'Companies' },
       { href: '/contacts', label: 'Contacts' },
       { href: '/companies/onboarding', label: 'Onboarding', permission: 'clients.manage', badge: 'onboarding' },
+      { href: '/companies/updates', label: 'Client updates', permission: 'clients.manage', badge: 'client-updates' },
     ],
   },
   {
@@ -182,3 +194,6 @@ export function sectionHref(section: Section, can: (permission: Permission) => b
 
 /** The Onboarding page with a client's request open for review */
 export const onboardingRequestHref = (submissionId: string) => `/companies/onboarding?request=${encodeURIComponent(submissionId)}`;
+
+/** The Client updates page with a client's changes open for review */
+export const clientUpdateHref = (requestId: string) => `/companies/updates?request=${encodeURIComponent(requestId)}`;

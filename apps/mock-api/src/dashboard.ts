@@ -74,7 +74,7 @@ const metAllTargets = (t: TicketRec) =>
  * Range boundaries and buckets, matching the ticket list's "created within" filter (from midnight, 0 / 7 / 30 days back)
  * so linked lists show the same tickets. Today: hourly buckets; 7d / 30d: daily, including today.
  */
-function frame(range: DashboardQuery['range'], now: number) {
+export function frame(range: DashboardQuery['range'], now: number) {
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);
   start.setDate(start.getDate() - (range === 'today' ? 0 : range === '7d' ? 7 : 30));

@@ -5,6 +5,8 @@ import type {
   CannedResponseInput,
   CategoryInput,
   CompanyInput,
+  CompanyActiveInput,
+  DeleteCompanyInput,
   ContactInput,
   ConversationInput,
   CreateChildrenInput,
@@ -15,6 +17,9 @@ import type {
   LoginInput,
   ManualTimeInput,
   MergeInput,
+  ClientUpdateApproveInput,
+  ClientUpdateLinkInput,
+  ClientUpdateSubmissionInput,
   OnboardingApproveInput,
   OnboardingLinkInput,
   OnboardingRejectInput,
@@ -30,6 +35,8 @@ import type {
 import type { CreateSignatureInput, SavedSignature, UpdateSignatureInput } from './signature';
 import type { PlanInput, ServicePlan, SlaPolicy, SlaPolicyInput } from './plans';
 import type { DashboardQuery, DashboardSummary } from './dashboard';
+import type { PerformanceDetail, PerformanceExportInput, PerformanceLive, PerformanceOverview, PerformanceQuery } from './performance';
+import type { CompanyStatus } from './companies';
 import type {
   Attachment,
   ActivityEvent,
@@ -47,6 +54,12 @@ import type {
   Me,
   NotificationList,
   AppNotification,
+  ClientUpdateLink,
+  ClientUpdateLinkCreated,
+  ClientUpdateRequest,
+  ClientUpdateRequestList,
+  ClientUpdateRequestStatus,
+  PublicClientUpdateLink,
   OnboardingLink,
   OnboardingLinkCreated,
   OnboardingSubmission,
@@ -187,6 +200,15 @@ export function createApiClient(options: HttpOptions) {
 
     /** Aggregated figures for the dashboard (counts, trends, SLA health, team load) */
     dashboard: (query: DashboardQuery) => request<DashboardSummary>('GET', '/dashboard', { query }),
+    /** Agents' work for a range. Each agent sees only the agents their privileges allow; the server enforces it. */
+    performance: {
+      overview: (query: PerformanceQuery) => request<PerformanceOverview>('GET', '/performance', { query }),
+      agent: (id: ID, query: PerformanceQuery) => request<PerformanceDetail>('GET', `/performance/agents/${id}`, { query }),
+      /** Needs "See who is working now" */
+      live: () => request<PerformanceLive>('GET', '/performance/live'),
+      /** Needs "Export performance"; covers only agents the caller can view */
+      export: (input: PerformanceExportInput) => download('/performance/export', input),
+    },
 
     files: {
       /** Upload an attachment or signature image; send the returned id with the message or profile. */
@@ -246,10 +268,13 @@ export function createApiClient(options: HttpOptions) {
     },
 
     companies: {
-      list: (query: { q?: string; vipOnly?: boolean; planId?: string } = {}) => request<Company[]>('GET', '/companies', { query }),
+      list: (query: { q?: string; vipOnly?: boolean; planId?: string; status?: CompanyStatus } = {}) => request<Company[]>('GET', '/companies', { query }),
       get: (id: ID) => request<Company>('GET', `/companies/${id}`),
       create: (input: CompanyInput) => request<Company>('POST', '/companies', { body: input }),
       update: (id: ID, input: CompanyInput) => request<Company>('PUT', `/companies/${id}`, { body: input }),
+      setActive: (id: ID, input: CompanyActiveInput) => request<Company>('POST', `/companies/${id}/active`, { body: input }),
+      remove: (id: ID, input: DeleteCompanyInput) =>
+        request<{ contactsUnlinked: number; ticketsKept: number; cannedRemoved: number }>('DELETE', `/companies/${id}`, { body: input }),
     },
 
     /** Client onboarding: single-use links to the public form, and the requests clients submit */
@@ -263,6 +288,19 @@ export function createApiClient(options: HttpOptions) {
       submission: (id: ID) => request<OnboardingSubmission>('GET', `/onboarding/submissions/${id}`),
       approve: (id: ID, input: OnboardingApproveInput) => request<OnboardingSubmission>('POST', `/onboarding/submissions/${id}/approve`, { body: input }),
       reject: (id: ID, input: OnboardingRejectInput) => request<OnboardingSubmission>('POST', `/onboarding/submissions/${id}/reject`, { body: input }),
+    },
+    /** Client details updates: links that show an existing client their details to correct, and the changes they send */
+    clientUpdates: {
+      links: (query: { companyId?: ID } = {}) => request<ClientUpdateLink[]>('GET', '/client-updates/links', { query }),
+      createLink: (input: ClientUpdateLinkInput) => request<ClientUpdateLinkCreated>('POST', '/client-updates/links', { body: input }),
+      revokeLink: (id: ID) => request<ClientUpdateLink>('POST', `/client-updates/links/${id}/revoke`),
+      /** A new URL for an unused link: the old one stops working and the expiry starts again */
+      regenerateLink: (id: ID) => request<ClientUpdateLinkCreated>('POST', `/client-updates/links/${id}/regenerate`),
+      requests: (query: { status?: ClientUpdateRequestStatus; companyId?: ID } = {}) =>
+        request<ClientUpdateRequestList>('GET', '/client-updates/requests', { query }),
+      request: (id: ID) => request<ClientUpdateRequest>('GET', `/client-updates/requests/${id}`),
+      approve: (id: ID, input: ClientUpdateApproveInput) => request<ClientUpdateRequest>('POST', `/client-updates/requests/${id}/approve`, { body: input }),
+      reject: (id: ID, input: OnboardingRejectInput) => request<ClientUpdateRequest>('POST', `/client-updates/requests/${id}/reject`, { body: input }),
     },
 
     integrations: {
@@ -359,3 +397,13 @@ export function createPublicOnboardingClient(options: { baseUrl: string; fetch?:
 }
 
 export type PublicOnboardingClient = ReturnType<typeof createPublicOnboardingClient>;
+
+/** Client for the public details-update form. Like the onboarding form, the token in the path is the only credential. */
+export function createPublicClientUpdateClient(options: { baseUrl: string; fetch?: typeof fetch }) {
+  const { request } = createHttp({ baseUrl: options.baseUrl, fetch: options.fetch });
+  const path = (token: string) => `/public/client-updates/${encodeURIComponent(token)}`;
+  return {
+    get: (token: string) => request<PublicClientUpdateLink>('GET', path(token)),
+    submit: (token: string, input: ClientUpdateSubmissionInput) => request<PublicOnboardingReceipt>('POST', path(token), { body: input }),
+  };
+}
