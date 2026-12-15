@@ -93,7 +93,12 @@ export interface FileRec {
   size: number;
   /** The bytes, or null once they are in Dropbox (see file-store.ts) */
   data: Buffer | null;
+  /** An agent, or GSCHAT_FILE_OWNER for files copied from a GS Chat transcript */
   ownerId: ID;
+  /** GS Chat files: "<ticket request key>|<chat file id>", so a retried upload returns the same file */
+  sourceKey?: string;
+  /** GS Chat files: the ticket they were attached to (each can be used once) */
+  ticketId?: ID;
   createdAt: string;
 }
 

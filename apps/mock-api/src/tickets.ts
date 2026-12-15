@@ -13,6 +13,7 @@ import {
   type ActivityChange,
   type ActivityEvent,
   type Actor,
+  type Attachment,
   type BulkUpdateInput,
   type CannedActionType,
   type ConversationInput,
@@ -35,6 +36,7 @@ import {
 } from '@helpdesk/api';
 import { actorOf, agentById, canSeeTicket, requirePermission, type Ctx } from './access';
 import { alertUnassigned, noAgentReason, resolveUnassigned } from './notifications';
+import { classify } from './classify';
 import { CONFIG, db, seedTickets, type CompanyRec, type ContactRec, type SlaPolicyRec, type TicketRec } from './db';
 import { effectivePolicy } from './plans';
 import { dueTimes, extendDue, formatDue, openPause, pausedWorkingMs, slaClock } from './sla';
@@ -109,7 +111,11 @@ const sysLog = { source: 'system' as const, ipAddress: null };
 
 export function ticketActivity(ctx: Ctx, id: ID) {
   visibleTicket(ctx, id);
-  return db.activity.filter((e) => e.ticketId === id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  // Newest first; entries logged in the same millisecond keep the order they happened in (later one on top)
+  return db.activity
+    .filter((e) => e.ticketId === id)
+    .reverse()
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 /** Called after every ticket change (the GS Chat integration sends its webhook from here). */
@@ -296,11 +302,15 @@ export const getTicket = (ctx: Ctx, id: ID) => toTicket(visibleTicket(ctx, id));
 // Create
 // ---------------------------------------------------------------------------
 
-function groupFor(text: string): ID {
-  const s = text.toLowerCase();
-  if (/(internet|vpn|wi-?fi|firewall|network|router|teams calls)/.test(s)) return 'grp_network';
-  if (/(server|backup|hyper-v|storage|temperature|share)/.test(s)) return 'grp_server';
-  return 'grp_desktop';
+/** What automatic routing chose for a new ticket, logged by the caller once the ticket's creation is logged */
+const autoRouted = new Map<ID, string>();
+
+/** Logs why the group and category were set automatically (see classify.ts) */
+function logAutoRouting(t: TicketRec) {
+  const detail = autoRouted.get(t.id);
+  if (!detail) return;
+  autoRouted.delete(t.id);
+  log(t.id, 'routing.classified', SYSTEM, sysLog, { detail });
 }
 
 /**
@@ -363,6 +373,10 @@ function newTicket(input: {
 }): TicketRec {
   const created = input.createdAt ?? Date.now();
   assertCanRaiseTickets(input.requester.companyId);
+  // Left out (undefined) = choose automatically; null = deliberately none
+  const auto = input.groupId === undefined || input.categoryId === undefined ? classify(`${input.subject}\n${input.description}`) : null;
+  const groupId = input.groupId === undefined ? auto!.groupId : input.groupId;
+  const categoryId = input.categoryId === undefined ? auto!.categoryId : input.categoryId;
   const company = input.requester.companyId ? db.companies.find((c) => c.id === input.requester.companyId) : undefined;
   const t: TicketRec = {
     id: input.id ?? `tkt_${randomUUID().slice(0, 8)}`,
@@ -372,12 +386,12 @@ function newTicket(input: {
     statusId: input.statusId ?? 'st_open',
     priority: input.priority,
     source: input.source,
-    categoryId: input.categoryId ?? null,
+    categoryId,
     tags: input.tags ?? [],
     requesterId: input.requester.id,
     companyId: company?.id ?? null,
     assigneeId: null,
-    groupId: input.groupId === undefined ? groupFor(`${input.subject} ${input.description}`) : input.groupId,
+    groupId,
     cc: input.cc ?? [],
     externalRef: null,
     mergedIntoId: null,
@@ -394,17 +408,31 @@ function newTicket(input: {
   };
   Object.assign(t, dueTimes(t));
   db.tickets.push(t);
+  if (auto) {
+    const parts = [
+      input.groupId === undefined && groupId ? `group ${db.groups.find((g) => g.id === groupId)?.name ?? groupId}` : '',
+      input.categoryId === undefined && categoryId ? `category ${db.categories.find((c) => c.id === categoryId)?.name ?? categoryId}` : '',
+    ].filter(Boolean);
+    if (parts.length)
+      autoRouted.set(
+        t.id,
+        `Set ${parts.join(' and ')} automatically${auto.matched.length ? ` (matched: ${auto.matched.slice(0, 5).join(', ')})` : ' (no keywords matched; default group)'}`,
+      );
+  }
   return t;
 }
 
-type NewConversation = Omit<ConversationItem, 'id' | 'ticketId' | 'attachments' | 'signature'> & Partial<Pick<ConversationItem, 'attachments' | 'signature'>>;
+type NewConversation = Omit<ConversationItem, 'id' | 'ticketId' | 'attachments' | 'missingAttachments' | 'signature'> &
+  Partial<Pick<ConversationItem, 'attachments' | 'missingAttachments' | 'signature'>>;
 
 function pushConversation(t: TicketRec, item: NewConversation) {
-  const full: ConversationItem = { id: `cv_${randomUUID()}`, ticketId: t.id, attachments: [], signature: null, ...item };
+  const full: ConversationItem = { id: `cv_${randomUUID()}`, ticketId: t.id, attachments: [], missingAttachments: [], signature: null, ...item };
   db.conversations.push(full);
   if (item.kind !== 'note_private') {
     t.lastActivityAt = full.createdAt;
-    t.lastActivityPreview = preview(item.body);
+    // A message with only files (e.g. from a chat) previews as its file names
+    const files = [...full.attachments.map((a) => a.name), ...full.missingAttachments.map((a) => a.name)];
+    t.lastActivityPreview = preview(item.body || (files.length ? `📎 ${files.join(', ')}` : ''));
   }
   return full;
 }
@@ -421,7 +449,8 @@ export function createTicket(ctx: Ctx, input: CreateTicketInput & { description:
   requirePermission(ctx, 'tickets.create');
   if (input.assigneeId && input.assigneeId !== ctx.agent.id) requirePermission(ctx, 'tickets.assign');
   return createTicketAs(
-    input,
+    // Transcript files come only through the GS Chat integration
+    { ...input, transcript: input.transcript?.map(({ attachmentIds: _ids, missingAttachments: _missing, ...line }) => line) },
     actorOf(ctx),
     ctxLog(ctx),
     input.externalRef ? `Created from ${input.externalRef.source} conversation ${input.externalRef.id}` : `Created by ${ctx.agent.name}`,
@@ -434,9 +463,14 @@ export function createTicketAs(
   actor: Actor,
   logCtx: Pick<ActivityEvent, 'source' | 'ipAddress'>,
   detail: string,
-  /** Seed only: a fixed ID and creation time */
-  fixed?: { id: ID; createdAt: number },
+  opts: {
+    /** Seed only: a fixed ID and creation time */
+    fixed?: { id: ID; createdAt: number };
+    /** Files for each transcript line, already checked by the caller (GS Chat integration) */
+    transcriptFiles?: Attachment[][];
+  } = {},
 ) {
+  const { fixed } = opts;
   let requester: ContactRec;
   if (input.requesterId) {
     const found = db.contacts.find((c) => c.id === input.requesterId);
@@ -480,8 +514,10 @@ export function createTicketAs(
     status: null,
     createdAt: t.createdAt,
   });
-  for (const line of input.transcript ?? []) {
+  for (const [i, line] of (input.transcript ?? []).entries()) {
     pushConversation(t, {
+      attachments: opts.transcriptFiles?.[i] ?? [],
+      missingAttachments: line.missingAttachments ?? [],
       kind: line.from === 'client' ? 'incoming' : 'reply',
       source: t.source,
       author: line.from === 'client' ? contactActor(requester) : { type: 'agent', id: null, name: line.authorName },
@@ -490,12 +526,13 @@ export function createTicketAs(
       cc: [],
       bcc: [],
       subject: null,
-      body: line.body,
+      body: line.body ?? '',
       status: line.from === 'client' ? null : 'read',
       createdAt: line.sentAt,
     });
   }
   log(t.id, 'ticket.created', actor, logCtx, { detail });
+  logAutoRouting(t);
   rt.toTicket(t.id, 'ticket:created', toTicketSummary(t));
 
   if (input.assigneeId) setAssignee(t, input.assigneeId, actor, logCtx, 'Manual');
@@ -520,6 +557,7 @@ export function ingestNewTicket(input: { contact: ContactRec; source: Source; su
     createdAt: t.createdAt,
   });
   log(t.id, 'ticket.created', contactActor(input.contact), { source: input.source, ipAddress: null }, { detail: `Received by ${input.source}` });
+  logAutoRouting(t);
   rt.toTicket(t.id, 'ticket:created', toTicketSummary(t));
   autoAssign(t);
   return t;
@@ -1366,6 +1404,8 @@ export function seedTicketData() {
   seedAttachments();
   seedUnassignedAlerts();
   checkSeedViews();
+  // Seeded tickets keep their own history; nothing to log for their automatic routing
+  autoRouted.clear();
 }
 
 /** The newest unassigned Network tickets waited for an agent, so supervisors have notifications to see. */

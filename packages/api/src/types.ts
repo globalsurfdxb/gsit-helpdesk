@@ -358,6 +358,8 @@ export interface ConversationItem {
   status: 'sent' | 'delivered' | 'read' | 'failed' | null;
   /** Files sent with the message */
   attachments: Attachment[];
+  /** Files sent in GS Chat that could not be copied to the ticket (see the chat for them) */
+  missingAttachments: MissingAttachment[];
   /** The sender's formatted signature as it was when the reply was sent */
   signature: SignatureDoc | null;
   createdAt: ISODate;
@@ -366,6 +368,12 @@ export interface ConversationItem {
 // ---------------------------------------------------------------------------
 // Files: message attachments and signature images
 // ---------------------------------------------------------------------------
+
+/** A chat file that is not on the ticket, and why */
+export interface MissingAttachment {
+  name: string;
+  reason: string;
+}
 
 export interface Attachment {
   id: ID;
@@ -388,6 +396,12 @@ export const ATTACHMENT_LIMITS = {
   maxTotalBytes: 25 * 1024 * 1024,
   /** Executables and scripts are refused, as most mail servers do */
   blockedExtensions: ['exe', 'bat', 'cmd', 'com', 'msi', 'scr', 'pif', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'ps1', 'jar', 'sh', 'app', 'dll', 'hta', 'lnk'],
+} as const;
+
+/** Files copied from a GS Chat transcript onto one new ticket; the rest stay in the chat */
+export const CHAT_TRANSCRIPT_FILE_LIMITS = {
+  maxFiles: 50,
+  maxTotalBytes: 100 * 1024 * 1024,
 } as const;
 
 /** The reason a file cannot be attached, or null when it is fine. Shared by the composer and the API. */
@@ -448,6 +462,7 @@ export interface TimerState {
 
 export type ActivityAction =
   | 'ticket.created'
+  | 'routing.classified'
   | 'ticket.updated'
   | 'ticket.assigned'
   | 'ticket.merged'

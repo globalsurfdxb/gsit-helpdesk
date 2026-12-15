@@ -95,6 +95,7 @@ packages/
 - **Ticket detail:** conversation with email headers, reply (To, Cc, Bcc, Subject, a signature picker with a live preview of each saved signature), private and public notes, canned responses by typing `/shortcut`, and a Freshservice-style details panel (contact, status, priority, group, agent, category, tags, Cc) that stays fixed and scrolls on its own, and can be resized or collapsed (remembered per browser). Also live presence (who is viewing and typing), SLA timers, ticket timer and manual time, activity log, and merge.
 - **Child tickets:** split a parent ticket into child tickets, for example one per laptop in an Azure rollout. See [Child tickets](#child-tickets).
 - **New ticket:** agents create tickets for an existing or new contact. Leave the agent empty to assign by round-robin.
+- **Automatic routing (group and category):** tickets that arrive by email, WhatsApp or GS Chat get a category from keywords in their subject and message (in order of preference: _password_ or _locked out_ → Access request, _backup_ or _server_ → Server & Backup, _vpn_ or _router_ → Network & Internet, _outlook_ or _mailbox_ → Email & Microsoft 365, _printer_ or _laptop_ → Hardware, _install_ or _licence_ → Software). Whole words only; the category with the most matching keywords wins, and a tie goes to the earlier one in that order. The group follows the category: Network issues to Network, server issues to Server & Backup, everything else to Desktop & M365. With no keyword match the category stays empty and the ticket goes to Desktop & M365. Round-robin then assigns within the group (or the group's supervisors are alerted). The activity log records the choice, e.g. "Set group Network and category Network & Internet automatically (matched: vpn, router)". A group chosen in GS Chat is kept. Tickets an agent creates are not routed: _No group_ and _No category_ stay empty. Deleted categories are skipped. Keywords are in `apps/mock-api/src/classify.ts`.
 - **Macros:** a canned response with actions (set status or priority, add or remove tags, assign an agent, move to a group, add a private note), up to 10, run in order. Picking a macro in the reply editor inserts its text and shows a confirmation bar listing the actions; the reply is still reviewed and sent by the agent. Macros without reply text are applied from the ticket's **More actions › Apply macro**. The API applies all actions or none: if the agent lacks a privilege for any action, nothing changes and the message names it. The ticket's activity log records one _applied a macro_ entry with every change. The Canned responses page marks macros and filters by type. Seeded examples: `/waiting`, `/escalate-network`, `/vpn-fixed`.
 - **Availability and leave:** agents set themselves Online, Away, On leave or Offline from the account menu. _On leave_ asks for an optional return date and shows as "On leave until 18 Dec" in the top bar, agent pickers, the Agents page and the dashboard. When the date passes the agent goes offline. Admins can set any agent on leave or end it from the Agents page. Round-robin only picks online agents, so agents on leave are skipped.
 - **Notifications:** a bell in the top bar with an unread count. When round-robin finds no agent for a ticket (nobody online, everyone on leave, or everyone at capacity), the ticket waits in the unassigned queue, its activity log records the reason, and the group's supervisors (members with _Assign and reassign_, plus agents who can view all tickets) get a notification and a toast. They can assign the ticket from the notification. It resolves itself once the ticket has an agent, and is not repeated until the ticket is unassigned again. Groups with round-robin switched off are not alerted.
@@ -239,11 +240,12 @@ GS Chat is a separate app with its own sign-in. Its **server** calls this API wi
 
 **Scope.** A request carrying `X-Service-Key` is handled only by the integration router:
 
-| Route                     | Purpose                                                               |
-| ------------------------- | --------------------------------------------------------------------- |
-| `POST /api/v1/tickets`    | Create a ticket from a conversation                                   |
-| `GET /api/v1/groups`      | Group IDs and names, for routing                                      |
-| `GET /api/v1/tickets/:id` | Status summary, only for tickets created through GS Chat (others 404) |
+| Route                            | Purpose                                                               |
+| -------------------------------- | --------------------------------------------------------------------- |
+| `POST /api/v1/integration/files` | Upload a chat file for the ticket about to be created                 |
+| `POST /api/v1/tickets`           | Create a ticket from a conversation                                   |
+| `GET /api/v1/groups`             | Group IDs and names, for routing                                      |
+| `GET /api/v1/tickets/:id`        | Status summary, only for tickets created through GS Chat (others 404) |
 
 Any other route with the key returns `403 service_key_not_allowed`; a wrong key returns `401 invalid_service_key`. Keys are compared in constant time.
 
@@ -264,7 +266,10 @@ Content-Type: application/json
   "groupId": "grp_desktop",
   "actingAgentEmail": "vishal@example.com",
   "externalRef": { "source": "chat", "id": "C-1003", "url": "http://localhost:3001/c/conv_1003" },
-  "transcript": [{ "from": "client", "authorName": "Khalid", "body": "Hi…", "sentAt": "2026-12-14T08:00:00Z" }]
+  "transcript": [
+    { "from": "client", "authorName": "Khalid", "body": "Hi…", "sentAt": "2026-12-14T08:00:00Z" },
+    { "from": "client", "authorName": "Khalid", "body": "", "sentAt": "2026-12-14T08:01:00Z", "attachmentIds": ["fil_…"] }
+  ]
 }
 ```
 
@@ -273,9 +278,26 @@ Response `201`: `{ id, number, subject, status: { id, name, category }, assignee
 - **Idempotency.** `Idempotency-Key` is required (`400` without it). The same key and body within 24 hours replays the first response with `Idempotent-Replayed: true`; the same key with a different body returns `409`. Only successful creations are stored, so a failed attempt can be retried with the same key.
 - **Creator.** `actingAgentEmail` is matched to an active GSIT Helpdesk agent, who becomes the creator. With no match the creator is the system actor "GS Chat integration". The activity log reads "Created via GS Chat from conversation C-1003".
 - **Requester.** The standard contact rule applies: an existing contact is reused when the email (including other emails) or the phone or WhatsApp number matches; otherwise a contact is created and linked to a company by email domain.
+- **Group and category.** A `groupId` is kept. When it is left out or `null` (GS Chat's "Let GSIT Helpdesk route it"), automatic routing picks the group, as for email and WhatsApp. `categoryId` is ignored; the category is always chosen by automatic routing.
 - **Assignment.** `assigneeId` is ignored; round-robin assigns the ticket as for any new ticket.
 - **Chat link.** `externalRef.source` must be `chat`, and `url` must be on `GSCHAT_ORIGIN` (`422` otherwise). The ticket page shows a "From chat" link only when the stored URL is on that origin.
 - Validation errors return `422` with `fields`, in the same format as the agent API.
+
+**Chat files on the ticket.** Files sent in the chat (by the client, including WhatsApp media, or by an agent) appear on the ticket, on the message they came with, as image thumbnails and file cards. GS Chat pushes them first; GSIT Helpdesk never fetches a URL GS Chat gives it.
+
+```http
+POST /api/v1/integration/files
+X-Service-Key: <GSCHAT_SERVICE_KEY>
+X-File-Name: <URL-encoded name>
+X-File-Type: image/png
+X-Source-File-Id: <GS Chat file id>
+X-Ticket-Request: <the Idempotency-Key the ticket will use>
+Content-Type: application/octet-stream
+
+<bytes>
+```
+
+Response `201`: `{ id, name, size }`. The same rules as an agent upload apply (10 MB, executables refused, names cleaned), stored in memory or Dropbox like any file; 300 uploads per 10 minutes. The same source file and ticket request returns the file already stored, so retries never duplicate it. Each transcript line then lists its files: `"attachmentIds": ["fil_…"]`, and `"body": ""` is allowed when a line only carried files. A line can also name files that stayed in the chat, `"missingAttachments": [{ "name": "video.mp4", "reason": "…" }]`; the ticket shows them as _Not copied from GS Chat_ with an **Open chat** link. A ticket takes up to **50 chat files and 100 MB**; an unknown file (`422`), one already on a ticket or named twice (`409`), or more than that refuses the whole request, so nothing is created half-checked. Each file can be attached to one ticket only, and the agent API ignores these fields (`attachmentIds` and `missingAttachments` come only through the integration). The seeded chat ticket (C-1003) shows a screenshot and a PDF.
 
 **Webhook to GS Chat.** When a GS Chat ticket's status or assignee changes, the API posts to `GSCHAT_WEBHOOK_URL`:
 

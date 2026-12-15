@@ -2,18 +2,21 @@
  * GS Chat integration. GS Chat is a separate app: it calls this API server to server with a service key,
  * and receives ticket status and assignee changes through a signed webhook.
  *
- * The service key is accepted on three routes only:
- *   POST /api/v1/tickets       create a ticket (Idempotency-Key required; replayed for 24 hours)
- *   GET  /api/v1/groups        groups, for routing
- *   GET  /api/v1/tickets/:id   status summary of a ticket created through this integration
+ * The service key is accepted on four routes only:
+ *   POST /api/v1/integration/files  upload a chat file for the ticket about to be created (raw bytes)
+ *   POST /api/v1/tickets            create a ticket (Idempotency-Key required; replayed for 24 hours)
+ *   GET  /api/v1/groups             groups, for routing
+ *   GET  /api/v1/tickets/:id        status summary of a ticket created through this integration
  * Every other request carrying the key is refused with 403.
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { Router, type NextFunction, type Request, type Response } from 'express';
+import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { createTicketSchema, type Actor, type GsChatIntegrationStatus } from '@helpdesk/api';
+import { ATTACHMENT_LIMITS, CHAT_TRANSCRIPT_FILE_LIMITS, createTicketSchema, formatBytes, type Actor, type GsChatIntegrationStatus } from '@helpdesk/api';
 import { db, type TicketRec } from './db';
 import { conflict, HttpError, invalid, notFound, validate } from './errors';
+import { GSCHAT_FILE_OWNER, quotePdf, routerPhotoPng, saveChatFile, seedChatFile, toAttachment } from './files';
+import { rateLimit } from './rate-limit';
 import { displayId, statusOf } from './serialize';
 import { createTicketAs, ticketWatchers } from './tickets';
 
@@ -111,6 +114,11 @@ function createFromChat(req: Request, res: Response) {
   if (ref.url && !trustedChatUrl(ref.url)) throw invalid('The chat link must point at GS Chat', { 'externalRef.url': `Use ${GSCHAT.origin}` });
   // The integration never assigns: round-robin decides, like for any new ticket
   delete input.assigneeId;
+  // No group chosen in GS Chat ("Let GSIT Helpdesk route it") means route it, as for an email; the category is
+  // always chosen here (GS Chat has no category field)
+  if (!input.groupId) delete input.groupId;
+  delete input.categoryId;
+  const transcriptFiles = chatFilesFor(input.transcript ?? []);
 
   const agent = acting.actingAgentEmail ? db.agents.find((a) => a.active && a.email.toLowerCase() === acting.actingAgentEmail) : undefined;
   const actor: Actor = agent ? { type: 'agent', id: agent.id, name: agent.name } : { type: 'system', id: null, name: 'GS Chat integration' };
@@ -119,17 +127,65 @@ function createFromChat(req: Request, res: Response) {
     actor,
     { source: 'api', ipAddress: req.ip ?? null },
     agent ? `Created via GS Chat from conversation ${ref.id}` : `Created via GS Chat from conversation ${ref.id} (no matching GSIT Helpdesk agent)`,
+    { transcriptFiles: transcriptFiles.map((files) => files.map(toAttachment)) },
   );
+  // Each copied file belongs to this ticket from now on and can't be attached anywhere else
+  for (const f of transcriptFiles.flat()) f.ticketId = created.id;
   const t = db.tickets.find((x) => x.id === created.id)!;
   const body = ticketSummary(t);
   idempotency.set(key, { bodyHash, status: 201, body, at: now });
   res.status(201).json(body);
 }
 
-type Handler = (req: Request, res: Response) => void;
+/**
+ * The files named on each transcript line: uploaded by GS Chat, not yet on a ticket, each named once, and within
+ * the per-ticket limits. Anything else refuses the whole request, so no ticket is created half-checked.
+ */
+function chatFilesFor(transcript: { attachmentIds?: string[] }[]) {
+  const seen = new Set<string>();
+  let total = 0;
+  const lines = transcript.map((line, i) =>
+    (line.attachmentIds ?? []).map((id) => {
+      const f = db.files.find((x) => x.id === id && x.ownerId === GSCHAT_FILE_OWNER);
+      if (!f) throw invalid('A chat file is missing. Upload it again through /integration/files.', { [`transcript.${i}.attachmentIds`]: 'File not found' });
+      if (f.ticketId || seen.has(id)) throw conflict(`${f.name} is already on a ticket`, { [`transcript.${i}.attachmentIds`]: 'Already used' });
+      seen.add(id);
+      total += f.size;
+      return f;
+    }),
+  );
+  if (seen.size > CHAT_TRANSCRIPT_FILE_LIMITS.maxFiles) throw invalid(`A ticket can carry up to ${CHAT_TRANSCRIPT_FILE_LIMITS.maxFiles} chat files`);
+  if (total > CHAT_TRANSCRIPT_FILE_LIMITS.maxTotalBytes)
+    throw invalid(`Chat files add up to ${formatBytes(total)}; a ticket can carry up to ${formatBytes(CHAT_TRANSCRIPT_FILE_LIMITS.maxTotalBytes)}`);
+  return lines;
+}
+
+const uploadHeaders = z.object({
+  name: z.string().min(1, { error: 'Send X-File-Name' }).max(400),
+  type: z.string().max(200).default('application/octet-stream'),
+  sourceFileId: z.string().trim().min(1, { error: 'Send X-Source-File-Id' }).max(100),
+  ticketRequest: z.string().trim().min(1, { error: 'Send X-Ticket-Request (the Idempotency-Key the ticket will use)' }).max(200),
+});
+
+/** A chat file for the ticket GS Chat is about to create. Same rules as an agent's upload. */
+async function uploadChatFile(req: Request, res: Response) {
+  const h = validate(uploadHeaders, {
+    name: req.header('x-file-name') ?? '',
+    type: req.header('x-file-type') || undefined,
+    sourceFileId: req.header('x-source-file-id') ?? '',
+    ticketRequest: req.header('x-ticket-request') ?? '',
+  });
+  const data = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  if (!data.length) throw invalid('The file is empty');
+  const f = await saveChatFile(h.name, h.type, data, `${h.ticketRequest}|${h.sourceFileId}`);
+  if (f.ticketId) throw conflict(`${f.name} is already on a ticket`);
+  res.status(201).json({ id: f.id, name: f.name, size: f.size });
+}
+
+type Handler = (req: Request, res: Response) => void | Promise<void>;
 const wrap = (handler: Handler) => (req: Request, res: Response, next: NextFunction) => {
   try {
-    handler(req, res);
+    void Promise.resolve(handler(req, res)).catch(next);
   } catch (err) {
     next(err);
   }
@@ -143,6 +199,13 @@ export function integrationRouter() {
     stats.lastRequestAt = new Date().toISOString();
     next();
   });
+  router.post(
+    '/integration/files',
+    // A ticket carries up to 50 files; this leaves room for retries without letting a leaked key flood storage
+    rateLimit({ name: 'gschat-files', limit: 300, windowMs: 10 * 60_000, message: 'Too many file uploads. Try again in a few minutes.' }),
+    express.raw({ type: () => true, limit: ATTACHMENT_LIMITS.maxFileBytes }),
+    wrap(uploadChatFile),
+  );
   router.post('/tickets', wrap(createFromChat));
   router.get(
     '/groups',
@@ -160,7 +223,13 @@ export function integrationRouter() {
     }),
   );
   router.use((_req, _res, next) =>
-    next(new HttpError(403, 'service_key_not_allowed', 'The service key can only create tickets, list groups and read tickets created through GS Chat')),
+    next(
+      new HttpError(
+        403,
+        'service_key_not_allowed',
+        'The service key can only upload chat files, create tickets, list groups and read tickets created through GS Chat',
+      ),
+    ),
   );
   return router;
 }
@@ -227,7 +296,7 @@ export function integrationStatus(): GsChatIntegrationStatus {
     webhookUrl: GSCHAT.webhookUrl,
     chatOrigin: GSCHAT.origin,
     usingDevDefaults: usingDevSecrets(),
-    allowedRoutes: ['POST /api/v1/tickets', 'GET /api/v1/groups', 'GET /api/v1/tickets/:id'],
+    allowedRoutes: ['POST /api/v1/integration/files', 'POST /api/v1/tickets', 'GET /api/v1/groups', 'GET /api/v1/tickets/:id'],
     ticketsCreated: db.tickets.filter((t) => t.externalRef?.source === 'chat').length,
     lastRequestAt: stats.lastRequestAt,
     lastWebhook: stats.lastWebhook,
@@ -245,6 +314,20 @@ export function seedChatTicket() {
   const ajmal = db.agents.find((a) => a.email === 'ajmal@example.com');
   if (!khalid || !ajmal || db.tickets.some((t) => t.id === SEEDED_CHAT_TICKET_ID)) return;
   const minutesAgo = (m: number) => Date.now() - m * 60_000;
+  // Files Khalid sent in the chat, copied onto the ticket
+  const photo = seedChatFile('printer-status-lights.png', 'image/png', routerPhotoPng(), SEEDED_CHAT_TICKET_ID);
+  const quote = seedChatFile(
+    'Printer-service-quote.pdf',
+    'application/pdf',
+    quotePdf([
+      'Service quotation',
+      'Meridian Hotels - reception printer',
+      'Fuser unit replacement: AED 650',
+      'Call-out and labour: AED 250',
+      'Valid for 30 days',
+    ]),
+    SEEDED_CHAT_TICKET_ID,
+  );
   createTicketAs(
     {
       requesterId: khalid.id,
@@ -261,6 +344,7 @@ export function seedChatTicket() {
           body: 'The printer at the front desk jams on every second page. Guests are waiting for invoices.',
           sentAt: new Date(minutesAgo(190)).toISOString(),
         },
+        { from: 'client', authorName: khalid.name, body: '', sentAt: new Date(minutesAgo(188)).toISOString() },
         {
           from: 'agent',
           authorName: ajmal.name,
@@ -272,7 +356,7 @@ export function seedChatTicket() {
     { type: 'agent', id: ajmal.id, name: ajmal.name },
     { source: 'api', ipAddress: null },
     'Created via GS Chat from conversation C-1003',
-    { id: SEEDED_CHAT_TICKET_ID, createdAt: minutesAgo(170) },
+    { fixed: { id: SEEDED_CHAT_TICKET_ID, createdAt: minutesAgo(170) }, transcriptFiles: [[], [photo, quote], []] },
   );
   const t = db.tickets.find((x) => x.id === SEEDED_CHAT_TICKET_ID)!;
   lastSent.set(t.id, `${t.statusId}|${t.assigneeId ?? ''}`);

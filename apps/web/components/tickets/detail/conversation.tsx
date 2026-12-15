@@ -7,12 +7,13 @@ import {
   type Attachment,
   type ConversationItem,
   type EmailAddress,
+  type MissingAttachment,
   type SignatureDoc,
   type Ticket,
 } from '@helpdesk/api';
 import { Alert, Avatar, Badge, cn, Skeleton, type Tone } from '@helpdesk/ui';
 import type { UseQueryResult } from '@tanstack/react-query';
-import { AlertCircle, Check, CheckCheck, ChevronDown, Globe2, Lock, type LucideIcon } from 'lucide-react';
+import { AlertCircle, Check, CheckCheck, ChevronDown, ExternalLink, FileWarning, Globe2, Lock, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import { AttachmentList } from '@/components/common/attachments';
 import { SignatureView } from '@/components/common/signature-view';
@@ -46,7 +47,41 @@ const names = (list: EmailAddress[]) => list.map((a) => a.name ?? a.email).join(
 const ROLE_LABEL: Partial<Record<'agent' | 'contact' | 'system', string>> = { contact: 'Client', system: 'System' };
 
 /** One message: a two-line header (who and what, then how and to whom) above the body. */
-function Message({ item, original, now }: { item: MessageView; original: boolean; now: number }) {
+/** Chat files that stayed in GS Chat (too large, refused type, over the per-ticket limit or not copied) */
+function MissingAttachments({ items, chatUrl }: { items: MissingAttachment[]; chatUrl: string | null }) {
+  if (!items.length) return null;
+  return (
+    <ul className="mt-3 flex flex-wrap gap-2" aria-label="Files not copied from the chat">
+      {items.map((m, i) => (
+        <li
+          key={`${m.name}-${i}`}
+          className="flex max-w-full min-w-0 items-center gap-2.5 rounded-md border border-dashed border-warning/40 bg-warning-50/60 py-2 pr-3 pl-2.5 text-[12.5px]"
+        >
+          <FileWarning aria-hidden className="size-4 shrink-0 text-warning-700" />
+          <span className="min-w-0">
+            <span className="block max-w-[260px] truncate font-semibold text-ink" title={m.name}>
+              {m.name}
+            </span>
+            <span className="block text-[11.5px] text-muted">Not copied from GS Chat · {m.reason}</span>
+          </span>
+          {chatUrl && (
+            <a
+              href={chatUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="ml-1 inline-flex shrink-0 items-center gap-1 text-[12px] font-semibold text-primary hover:underline"
+            >
+              Open chat
+              <ExternalLink aria-hidden className="size-3.5" />
+            </a>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Message({ item, original, now, chatUrl = null }: { item: MessageView; original: boolean; now: number; chatUrl?: string | null }) {
   const [open, setOpen] = useState(false);
   const style = KIND_STYLE[item.kind];
   const KindIcon = style.label?.icon;
@@ -155,10 +190,12 @@ function Message({ item, original, now }: { item: MessageView; original: boolean
           )}
         </div>
       </div>
-      <div className="mt-3 border-t border-line-soft pt-3 sm:pl-12">
-        <div className="text-[13.5px] leading-relaxed break-words whitespace-pre-wrap text-ink">{item.body}</div>
+      {/* A message that only carried files (from a chat) starts with them */}
+      <div className="mt-3 border-t border-line-soft pt-3 sm:pl-12 [&>*:first-child]:mt-0">
+        {item.body && <div className="text-[13.5px] leading-relaxed break-words whitespace-pre-wrap text-ink">{item.body}</div>}
         {item.signature && <SignatureView doc={item.signature} className="mt-3" />}
         <AttachmentList items={item.attachments} />
+        <MissingAttachments items={item.missingAttachments} chatUrl={chatUrl} />
       </div>
     </li>
   );
@@ -179,6 +216,7 @@ interface MessageView {
   subject?: string | null;
   body: string;
   attachments: Attachment[];
+  missingAttachments: MissingAttachment[];
   signature: SignatureDoc | null;
 }
 
@@ -197,6 +235,7 @@ const toView = (item: ConversationItem): MessageView => ({
   subject: item.subject,
   body: item.body,
   attachments: item.attachments ?? [],
+  missingAttachments: item.missingAttachments ?? [],
   signature: item.signature ?? null,
 });
 
@@ -234,12 +273,19 @@ export function Conversation({ ticket, query }: { ticket: Ticket; query: UseQuer
             bcc: [],
             body: ticket.description,
             attachments: [],
+            missingAttachments: [],
             signature: null,
           }}
         />
       )}
       {query.data?.map((item, i) => (
-        <Message key={item.id} item={toView(item)} original={i === 0 && item.kind === 'incoming'} now={now} />
+        <Message
+          key={item.id}
+          item={toView(item)}
+          original={i === 0 && item.kind === 'incoming'}
+          now={now}
+          chatUrl={ticket.externalRef?.source === 'chat' ? (ticket.externalRef.url ?? null) : null}
+        />
       ))}
     </ol>
   );

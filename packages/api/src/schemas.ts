@@ -133,12 +133,22 @@ export const createTicketSchema = z
     /** Chat transcript to keep as the first conversation items */
     transcript: z
       .array(
-        z.object({
-          from: z.enum(['client', 'agent']),
-          authorName: text('Author', 80),
-          body: text('Message', 5000),
-          sentAt: z.iso.datetime(),
-        }),
+        z
+          .object({
+            from: z.enum(['client', 'agent']),
+            authorName: text('Author', 80),
+            /** Empty for a message that only carried files */
+            body: z.string().trim().max(5000, { error: 'Message must be 5000 characters or fewer' }).default(''),
+            sentAt: z.iso.datetime(),
+            /** Files uploaded through POST /integration/files for this ticket (GS Chat only) */
+            attachmentIds: z.array(id).max(ATTACHMENT_LIMITS.maxFiles).optional(),
+            /** Files that stayed in the chat, shown on the message with the reason */
+            missingAttachments: z
+              .array(z.object({ name: text('File name', 200), reason: text('Reason', 200) }))
+              .max(ATTACHMENT_LIMITS.maxFiles)
+              .optional(),
+          })
+          .refine((l) => l.body || l.attachmentIds?.length || l.missingAttachments?.length, { error: 'Message is required', path: ['body'] }),
       )
       .max(500)
       .optional(),

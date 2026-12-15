@@ -24,6 +24,7 @@ import {
   StickyNote,
   Unlink,
   UserRoundCheck,
+  Route,
   UserRoundX,
   WandSparkles,
 } from 'lucide-react';
@@ -51,6 +52,7 @@ const ACTIONS: Record<ActivityAction, { label: string; icon: LucideIcon; tone: T
   'sla.paused': { label: 'paused the SLA resolution clock', icon: CirclePause, tone: 'amber' },
   'sla.resumed': { label: 'resumed the SLA resolution clock', icon: CirclePlay, tone: 'blue' },
   'routing.no_agent': { label: 'could not find an agent for round-robin', icon: UserRoundX, tone: 'amber' },
+  'routing.classified': { label: 'routed the ticket automatically', icon: Route, tone: 'blue' },
   'macro.applied': { label: 'applied a macro', icon: WandSparkles, tone: 'blue' },
 };
 

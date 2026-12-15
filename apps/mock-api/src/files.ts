@@ -111,14 +111,45 @@ export function checkSignature(ctx: Ctx, doc: SignatureDocInput): SignatureDocIn
   };
 }
 
-export async function saveUpload(ctx: Ctx, rawName: string, rawType: string, data: Buffer): Promise<Attachment> {
+/** Owner of files GS Chat copies onto tickets (never an agent, so agents can't attach them) */
+export const GSCHAT_FILE_OWNER = 'integration:gschat';
+
+/** Checks and stores an uploaded file: the same rules for agents and for GS Chat. */
+async function storeFile(rawName: string, rawType: string, data: Buffer, ownerId: ID, extra: Pick<FileRec, 'sourceKey'> = {}): Promise<FileRec> {
   const name = cleanName(rawName);
   const problem = attachmentProblem(name, data.length);
   if (problem) throw invalid(problem);
   const mimeType = /^[\w.+-]+\/[\w.+-]+$/.test(rawType) ? rawType.toLowerCase() : 'application/octet-stream';
-  const file: FileRec = { id: `fil_${randomUUID()}`, name, mimeType, size: data.length, data, ownerId: ctx.agent.id, createdAt: new Date().toISOString() };
+  const file: FileRec = { id: `fil_${randomUUID()}`, name, mimeType, size: data.length, data, ownerId, createdAt: new Date().toISOString(), ...extra };
   db.files.push(file);
   await persistFile(file);
+  return file;
+}
+
+export async function saveUpload(ctx: Ctx, rawName: string, rawType: string, data: Buffer): Promise<Attachment> {
+  return toAttachment(await storeFile(rawName, rawType, data, ctx.agent.id));
+}
+
+/** A file from a GS Chat transcript. A retry with the same source key returns the file already stored. */
+export async function saveChatFile(rawName: string, rawType: string, data: Buffer, sourceKey: string): Promise<FileRec> {
+  const existing = db.files.find((f) => f.ownerId === GSCHAT_FILE_OWNER && f.sourceKey === sourceKey);
+  if (existing) return existing;
+  return storeFile(rawName, rawType, data, GSCHAT_FILE_OWNER, { sourceKey });
+}
+
+/** Seed only: a GS Chat file already attached to a ticket */
+export function seedChatFile(name: string, mimeType: string, data: Buffer, ticketId: ID): Attachment {
+  const file: FileRec = {
+    id: `fil_${randomUUID()}`,
+    name,
+    mimeType,
+    size: data.length,
+    data,
+    ownerId: GSCHAT_FILE_OWNER,
+    ticketId,
+    createdAt: new Date().toISOString(),
+  };
+  db.files.push(file);
   return toAttachment(file);
 }
 
