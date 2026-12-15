@@ -13,7 +13,6 @@ import type {
   Role,
   RoutingRule,
   SavedView,
-  SlaTimer,
   Tag,
   Ticket,
   TicketStatusDef,
@@ -35,6 +34,7 @@ import {
 } from './db';
 import { effectivePolicy, findPlan, slaSourceOf } from './plans';
 import { notFound } from './errors';
+import { slaOf } from './sla';
 import { trustedChatUrl } from './integration';
 
 export const displayId = (n: number) => `${CONFIG.ticketPrefix}-${n}`;
@@ -145,16 +145,6 @@ export function toContact(c: ContactRec): Contact {
 // Tickets
 // ---------------------------------------------------------------------------
 
-function slaTimer(startIso: string, dueIso: string, completedIso: string | null, paused: boolean): SlaTimer {
-  const due = new Date(dueIso).getTime();
-  if (completedIso) return { dueAt: dueIso, completedAt: completedIso, state: new Date(completedIso).getTime() <= due ? 'met' : 'breached' };
-  const now = Date.now();
-  if (now > due) return { dueAt: dueIso, completedAt: null, state: 'breached' };
-  if (paused) return { dueAt: dueIso, completedAt: null, state: 'paused' };
-  const window = due - new Date(startIso).getTime();
-  return { dueAt: dueIso, completedAt: null, state: due - now < Math.max(window * 0.25, 10 * 60_000) ? 'at_risk' : 'on_track' };
-}
-
 export function toTicketSummary(t: TicketRec): TicketSummary {
   const status = statusOf(t.statusId);
   const requester = db.contacts.find((c) => c.id === t.requesterId)!;
@@ -162,7 +152,6 @@ export function toTicketSummary(t: TicketRec): TicketSummary {
   const assignee = t.assigneeId ? db.agents.find((a) => a.id === t.assigneeId) : undefined;
   const group = t.groupId ? db.groups.find((g) => g.id === t.groupId) : undefined;
   const category = t.categoryId ? db.categories.find((c) => c.id === t.categoryId) : undefined;
-  const policy = effectivePolicy(company);
   const parent = t.parentId ? db.tickets.find((x) => x.id === t.parentId) : undefined;
   return {
     id: t.id,
@@ -178,11 +167,7 @@ export function toTicketSummary(t: TicketRec): TicketSummary {
     company: company ? { id: company.id, name: company.name, vip: company.vip } : null,
     assignee: assignee ? { id: assignee.id, name: assignee.name } : null,
     group: group ? { id: group.id, name: group.name } : null,
-    sla: {
-      policyName: policy.name,
-      firstResponse: slaTimer(t.createdAt, t.firstResponseDueAt, t.firstRespondedAt, false),
-      resolution: slaTimer(t.createdAt, t.resolutionDueAt, t.resolvedAt, status.category === 'pending'),
-    },
+    sla: slaOf(t),
     conversationCount: db.conversations.filter((c) => c.ticketId === t.id).length,
     lastActivityAt: t.lastActivityAt,
     lastActivityPreview: t.lastActivityPreview,

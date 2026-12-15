@@ -1,6 +1,6 @@
 /** SLA policies, service plan templates, and which policy sets a company's ticket timers. */
 import { randomUUID } from 'node:crypto';
-import { targetsFromTerms, type ID, type PlanInput, type ServicePlan, type SlaPolicy, type SlaPolicyInput } from '@helpdesk/api';
+import { formatBusinessHours, targetsFromTerms, type ID, type PlanInput, type ServicePlan, type SlaPolicy, type SlaPolicyData } from '@helpdesk/api';
 import { requirePermission, type Ctx } from './access';
 import { db, type CompanyRec, type PlanRec, type SlaPolicyRec } from './db';
 import { conflict, invalid, notFound } from './errors';
@@ -37,6 +37,7 @@ export const targetsOf = (policy: SlaPolicyRec) => targetsFromTerms(policy.terms
 export function toSlaPolicy(p: SlaPolicyRec): SlaPolicy {
   return {
     ...p,
+    businessHours: formatBusinessHours(p.hours),
     targets: targetsOf(p),
     planCount: db.plans.filter((x) => x.slaPolicyId === p.id).length,
     companyCount: db.companies.filter((c) => c.slaPolicyId === p.id).length,
@@ -64,14 +65,14 @@ function checkPolicyName(name: string, id?: ID) {
     });
 }
 
-const policyFields = (input: SlaPolicyInput) => ({
+const policyFields = (input: SlaPolicyData) => ({
   name: input.name.trim(),
   description: input.description ?? null,
-  businessHours: input.businessHours.trim(),
+  hours: input.hours,
   terms: input.terms,
 });
 
-export function createSlaPolicy(ctx: Ctx, input: SlaPolicyInput) {
+export function createSlaPolicy(ctx: Ctx, input: SlaPolicyData) {
   requirePermission(ctx, 'admin.service_plans');
   checkPolicyName(input.name);
   const policy: SlaPolicyRec = {
@@ -85,7 +86,7 @@ export function createSlaPolicy(ctx: Ctx, input: SlaPolicyInput) {
 }
 
 /** Changes apply to new tickets; open tickets keep the due times they were given. */
-export function updateSlaPolicy(ctx: Ctx, id: ID, input: SlaPolicyInput) {
+export function updateSlaPolicy(ctx: Ctx, id: ID, input: SlaPolicyData) {
   requirePermission(ctx, 'admin.service_plans');
   const policy = findPolicy(id);
   if (!policy) throw notFound('SLA policy');

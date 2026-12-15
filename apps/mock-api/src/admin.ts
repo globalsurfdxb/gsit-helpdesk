@@ -1,6 +1,6 @@
 /** Agents, roles, groups, clients, ticket fields, saved views, canned responses and profile. */
 import { randomUUID } from 'node:crypto';
-import { AVAILABILITY_LABELS, PERMISSIONS, signatureFromText, type Permission } from '@helpdesk/api';
+import { AVAILABILITY_LABELS, PERMISSIONS, signatureFromText, timeZoneForCountry, type Permission } from '@helpdesk/api';
 import type {
   AgentInput,
   Availability,
@@ -23,7 +23,7 @@ import { db, type AgentRec, type CannedRec, type CompanyRec, type ContactRec, ty
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { rt } from './realtime';
 import { cannedVisible, canEditCanned, toAgent, toCanned, toCompany, toContact, toMe, toRole, toRoutingRule, toTag, toView } from './serialize';
-import { drainUnassigned, recalculateCompanySla, stopTimer } from './tickets';
+import { drainUnassigned, recalculateCompanySla, stopTimer, syncAllSlaPauses } from './tickets';
 import { effectivePolicy, findPlan, findPolicy } from './plans';
 
 const nowIso = () => new Date().toISOString();
@@ -302,6 +302,7 @@ export const companyFields = (input: CompanyData): Omit<CompanyRec, 'id' | 'crea
   phone: input.phone ?? null,
   website: input.website ?? null,
   address: input.address,
+  timeZone: input.timeZone ?? timeZoneForCountry(input.address.country),
   vip: input.vip,
   planId: input.planId,
   planNotes: input.planId ? (input.planNotes ?? null) : null,
@@ -330,7 +331,7 @@ export function createCompany(ctx: Ctx, input: CompanyData) {
   return toCompany(company);
 }
 
-/** A new plan or policy recalculates the SLA due times of the company's open tickets. */
+/** A new plan, policy or time zone recalculates the SLA due times of the company's open tickets. */
 export function updateCompany(ctx: Ctx, id: ID, input: CompanyData) {
   requirePermission(ctx, 'clients.manage');
   const company = db.companies.find((c) => c.id === id);
@@ -338,9 +339,11 @@ export function updateCompany(ctx: Ctx, id: ID, input: CompanyData) {
   checkCompany(input, company);
   const fromPlan = company.planId;
   const fromPolicy = effectivePolicy(company);
+  const fromTimeZone = company.timeZone;
   Object.assign(company, companyFields(input));
   if (fromPlan !== company.planId) company.planHistory.unshift(planChange(ctx, fromPlan, company.planId));
-  const recalculatedTickets = fromPolicy.id === effectivePolicy(company).id ? 0 : recalculateCompanySla(company, fromPolicy, ctx);
+  const clockChanged = fromPolicy.id !== effectivePolicy(company).id || fromTimeZone !== company.timeZone;
+  const recalculatedTickets = clockChanged ? recalculateCompanySla(company, { policy: fromPolicy, timeZone: fromTimeZone }, ctx) : 0;
   rt.toAgents('config:changed', 'clients');
   return { ...toCompany(company), recalculatedTickets };
 }
@@ -429,6 +432,8 @@ export function updateStatus(ctx: Ctx, id: ID, input: StatusInput) {
   if (db.statuses.some((s) => s.id !== id && sameName(s.name, input.name))) throw conflict('A status with this name exists', { name: 'Already in use' });
   // Built-in statuses keep their behaviour so the core workflow cannot break
   Object.assign(status, { name: input.name, tone: input.tone, category: status.system ? status.category : input.category });
+  // Moving a status in or out of the Pending category pauses or resumes its tickets' resolution clocks
+  syncAllSlaPauses();
   fieldsChanged();
   return status;
 }

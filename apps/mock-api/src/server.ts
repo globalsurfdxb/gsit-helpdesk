@@ -682,7 +682,7 @@ api.put(
 );
 api.put(
   '/plans/:id',
-  route((req, ctx) => plans.updatePlan(ctx, param(req, 'id'), validate(planSchema, req.body), (c, from) => recalculateCompanySla(c, from, ctx))),
+  route((req, ctx) => plans.updatePlan(ctx, param(req, 'id'), validate(planSchema, req.body), (c, from) => recalculateCompanySla(c, { policy: from }, ctx))),
 );
 api.post(
   '/plans/:id/duplicate',

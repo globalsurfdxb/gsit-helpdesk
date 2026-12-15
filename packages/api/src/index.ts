@@ -8,4 +8,5 @@ export * from './format';
 export * from './templates';
 export * from './signature';
 export * from './plans';
+export * from './business-hours';
 export * from './dashboard';

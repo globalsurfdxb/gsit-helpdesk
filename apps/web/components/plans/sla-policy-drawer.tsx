@@ -1,10 +1,12 @@
 'use client';
 
 import {
+  OFFICE_HOURS,
   PRIORITY_LABELS,
   queryKeys,
   SLA_PRIORITY_ORDER,
   slaPolicySchema,
+  type BusinessHours,
   type DurationRange,
   type Priority,
   type SlaPolicy,
@@ -16,13 +18,14 @@ import { FormGrid, FormSection, SaveError } from '@/components/common/bits';
 import { mergeErrors, useFormState } from '@/components/common/form-state';
 import { api } from '@/lib/api';
 import { useApiMutation } from '@/lib/queries';
+import { BusinessHoursField } from './business-hours-field';
 import { DurationField, DurationRangeField } from './duration-field';
 
 type Terms = Record<Priority, SlaPriorityTerms & { onsite: DurationRange }>;
 
 interface PolicyForm {
   name: string;
-  businessHours: string;
+  hours: BusinessHours;
   description: string;
   terms: Terms;
   /** Onsite visits per priority; the window is kept while switched off */
@@ -76,7 +79,7 @@ function initialForm(p: SlaPolicy | null): PolicyForm {
   }
   return {
     name: p?.name ?? '',
-    businessHours: p?.businessHours ?? '24/7',
+    hours: p?.hours ?? OFFICE_HOURS,
     description: p?.description ?? '',
     terms,
     onsite,
@@ -102,7 +105,7 @@ export function SlaPolicyDrawer({ policy, onClose }: { policy: SlaPolicy | null;
   const onSubmit = () => {
     const input: SlaPolicyInput = {
       name: v.name,
-      businessHours: v.businessHours,
+      hours: v.hours,
       description: v.description,
       terms: Object.fromEntries(
         SLA_PRIORITY_ORDER.map((p) => [p, { ...v.terms[p], onsite: v.onsite[p] ? v.terms[p].onsite : null }]),
@@ -119,7 +122,7 @@ export function SlaPolicyDrawer({ policy, onClose }: { policy: SlaPolicy | null;
       busy={save.isPending}
       size="lg"
       title={policy ? `Edit ${policy.name}` : 'New SLA policy'}
-      description="Response and resolution promised to clients for each priority. The remote response sets the first-response timer."
+      description="Response and resolution promised to clients for each priority, counted in business hours. The remote response sets the first-response timer."
       onSubmit={onSubmit}
       footer={
         <>
@@ -134,17 +137,13 @@ export function SlaPolicyDrawer({ policy, onClose }: { policy: SlaPolicy | null;
     >
       <SaveError error={save.error} />
       <FormSection title="Policy">
-        <FormGrid>
-          <Field label="Name" required error={errors.name}>
-            <Input value={v.name} onChange={(e) => set('name', e.target.value)} placeholder="e.g. IT AMC Standard" />
-          </Field>
-          <Field label="Business hours" required error={errors.businessHours}>
-            <Input value={v.businessHours} onChange={(e) => set('businessHours', e.target.value)} placeholder="e.g. Mon–Fri, 09:00–18:00" />
-          </Field>
-        </FormGrid>
+        <Field label="Name" required error={errors.name}>
+          <Input value={v.name} onChange={(e) => set('name', e.target.value)} placeholder="e.g. IT AMC Standard" />
+        </Field>
         <Field label="Description" error={errors.description}>
           <Textarea value={v.description} onChange={(e) => set('description', e.target.value)} rows={2} placeholder="Shown with the agreement" />
         </Field>
+        <BusinessHoursField value={v.hours} onChange={(h) => set('hours', h)} errors={{ days: errors['hours.days'], endMinute: errors['hours.endMinute'] }} />
         {policy && <p className="text-[12px] text-muted">Changes apply to new tickets. Open tickets keep the due times they were given.</p>}
       </FormSection>
 

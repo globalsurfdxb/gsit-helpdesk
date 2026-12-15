@@ -3,6 +3,7 @@
  * so a form shows exactly the errors the server would return.
  */
 import { z } from 'zod';
+import { timeZoneSchema } from './business-hours';
 import { ALL_PERMISSIONS, type Permission } from './permissions';
 import {
   ATTACHMENT_LIMITS,
@@ -312,6 +313,8 @@ export const companySchema = z
     phone: optionalPhone,
     website,
     address: addressSchema,
+    /** SLA clocks count business hours in this zone; when left out, the address country decides (Dubai if unknown) */
+    timeZone: timeZoneSchema.optional(),
     vip: z.boolean(),
     planId: id.nullable(),
     planNotes: optionalText(200),

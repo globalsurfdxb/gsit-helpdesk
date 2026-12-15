@@ -90,7 +90,13 @@ function SlaRow({ label, timer }: { label: string; timer: SlaTimer }) {
     <div className="flex items-start justify-between gap-3">
       <div className="min-w-0">
         <p className="text-[13px] font-semibold text-ink">{label}</p>
-        <p className="text-[12px] text-muted">{timer.completedAt ? `Done ${formatDateTime(timer.completedAt)}` : `Due ${formatDateTime(timer.dueAt)}`}</p>
+        <p className="text-[12px] text-muted">
+          {timer.completedAt
+            ? `Done ${formatDateTime(timer.completedAt)}`
+            : timer.state === 'paused' && timer.pausedAt
+              ? `Paused since ${formatDateTime(timer.pausedAt)}`
+              : `Due ${formatDateTime(timer.dueAt)}`}
+        </p>
       </div>
       <SlaBadge timer={timer} label={label} />
     </div>
@@ -104,6 +110,10 @@ export function SlaCard({ ticket }: { ticket: Ticket }) {
       <CardBody className="space-y-3.5">
         <SlaRow label="First response" timer={ticket.sla.firstResponse} />
         <SlaRow label="Resolution" timer={ticket.sla.resolution} />
+        <p className="border-t border-line-soft pt-3 text-[11.5px] text-muted">
+          Counts {ticket.sla.hoursLabel === '24/7' ? 'around the clock (24/7)' : ticket.sla.hoursLabel}.
+          {ticket.sla.resolution.state === 'paused' && ' The resolution clock is paused while the ticket waits on the client.'}
+        </p>
       </CardBody>
     </Card>
   );

@@ -111,6 +111,8 @@ export interface Company {
   phone: string | null;
   website: string | null;
   address: Address;
+  /** IANA zone the SLA clocks count business hours in, e.g. "Europe/London" */
+  timeZone: string;
   vip: boolean;
   /** Service plan, e.g. "Business 360 AMC"; null for pay-as-you-go clients */
   planId: ID | null;
@@ -195,10 +197,14 @@ export interface SlaTimer {
   dueAt: ISODate;
   completedAt: ISODate | null;
   state: SlaState;
+  /** Set while the clock is paused (resolution only: the ticket is in a Pending-type status) */
+  pausedAt: ISODate | null;
 }
 
 export interface TicketSla {
   policyName: string;
+  /** When the clocks run, e.g. "Mon–Fri, 09:00–18:00 · London time" or "24/7" */
+  hoursLabel: string;
   firstResponse: SlaTimer;
   resolution: SlaTimer;
 }
@@ -441,6 +447,8 @@ export type ActivityAction =
   | 'time.manual_added'
   | 'sla.breached'
   | 'sla.recalculated'
+  | 'sla.paused'
+  | 'sla.resumed'
   | 'routing.no_agent'
   | 'macro.applied';
 

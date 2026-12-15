@@ -1,6 +1,8 @@
 /** Ticket business rules: visibility, filters, round-robin, SLA, conversation, merge, timer, activity log. */
 import { randomUUID } from 'node:crypto';
 import {
+  formatMinutes,
+  timeZoneLabel,
   PERMISSIONS,
   isEmptySignature,
   type SignatureDoc,
@@ -32,7 +34,8 @@ import {
 import { actorOf, agentById, canSeeTicket, requirePermission, type Ctx } from './access';
 import { alertUnassigned, noAgentReason, resolveUnassigned } from './notifications';
 import { CONFIG, db, seedTickets, type CompanyRec, type ContactRec, type SlaPolicyRec, type TicketRec } from './db';
-import { effectivePolicy, targetsOf } from './plans';
+import { effectivePolicy } from './plans';
+import { dueTimes, extendDue, formatDue, openPause, pausedWorkingMs, slaClock } from './sla';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { attachmentsFor, gsLogoPng, quotePdf, resolveSignature, routerPhotoPng, seedFile } from './files';
 import { rt } from './realtime';
@@ -340,7 +343,6 @@ function newTicket(input: {
 }): TicketRec {
   const created = input.createdAt ?? Date.now();
   const company = input.requester.companyId ? db.companies.find((c) => c.id === input.requester.companyId) : undefined;
-  const target = targetsOf(effectivePolicy(company))[input.priority];
   const t: TicketRec = {
     id: input.id ?? `tkt_${randomUUID().slice(0, 8)}`,
     number: db.nextTicketNumber++,
@@ -363,11 +365,13 @@ function newTicket(input: {
     updatedAt: iso(created),
     firstRespondedAt: null,
     resolvedAt: null,
-    firstResponseDueAt: iso(created + target.firstResponseMinutes * 60_000),
-    resolutionDueAt: iso(created + target.resolutionMinutes * 60_000),
+    firstResponseDueAt: '',
+    resolutionDueAt: '',
+    slaPauses: [],
     lastActivityAt: iso(created),
     lastActivityPreview: preview(input.description),
   };
+  Object.assign(t, dueTimes(t));
   db.tickets.push(t);
   return t;
 }
@@ -523,6 +527,7 @@ export function ingestClientReply(ticketId: ID, body: string) {
     t.statusId = 'st_open';
     t.resolvedAt = null;
     log(t.id, 'ticket.updated', SYSTEM, sysLog, { changes: [{ field: 'Status', from: status.name, to: 'Open' }], detail: 'Client replied' });
+    syncSlaPause(t);
   }
   rt.toTicket(item.ticketId, 'conversation:created', item);
   touch(t);
@@ -553,6 +558,7 @@ function applyUpdate(ctx: Ctx, t: TicketRec, input: UpdateTicketInput & { addTag
       t.resolvedAt = null;
     }
     changes.push({ field: 'Status', from: from.name, to: to.name });
+    syncSlaPause(t, actorOf(ctx), ctxLog(ctx));
   }
   if (input.priority !== undefined && input.priority !== t.priority) {
     changes.push({ field: 'Priority', from: t.priority, to: input.priority });
@@ -786,6 +792,7 @@ export function mergeTickets(ctx: Ctx, input: MergeInput) {
     const from = statusOf(s.statusId).name;
     s.statusId = 'st_closed';
     s.resolvedAt ??= nowIso();
+    syncSlaPause(s);
     log(s.id, 'ticket.merged', actorOf(ctx), ctxLog(ctx), {
       changes: [{ field: 'Status', from, to: 'Closed' }],
       detail: `Merged into ${displayId(primary.number)}`,
@@ -1331,6 +1338,10 @@ export function seedTicketData() {
     t.updatedAt = t.lastActivityAt;
   }
   seedChildTickets();
+  // Tickets seeded in a Pending-type status have been paused since their last activity
+  for (const t of db.tickets) {
+    if (!t.mergedIntoId && !t.resolvedAt && statusOf(t.statusId).category === 'pending') t.slaPauses.push({ from: t.lastActivityAt, to: null });
+  }
   seedAttachments();
   seedUnassignedAlerts();
   checkSeedViews();
@@ -1528,32 +1539,63 @@ function seedChildTickets() {
 // ---------------------------------------------------------------------------
 
 /**
- * Gives a company's open tickets the due times of its current policy, counted from when each ticket
- * was raised. Only targets not yet met change: a first response already sent keeps its result.
- * Returns how many tickets changed.
+ * Gives a company's open tickets the due times of its current policy, hours and time zone, counted from
+ * when each ticket was raised. Only targets not yet met change: a first response already sent keeps its
+ * result. Returns how many tickets changed.
  */
-export function recalculateCompanySla(company: CompanyRec, fromPolicy: SlaPolicyRec, by?: Ctx) {
+export function recalculateCompanySla(company: CompanyRec, from: { policy: SlaPolicyRec; timeZone?: string }, by?: Ctx) {
   const actor = by ? actorOf(by) : SYSTEM;
   const ctx = by ? ctxLog(by) : sysLog;
   const policy = effectivePolicy(company);
-  const targets = targetsOf(policy);
+  const changes: ActivityChange[] = [];
+  if (from.policy.id !== policy.id) changes.push({ field: 'SLA policy', from: from.policy.name, to: policy.name });
+  if (from.timeZone && from.timeZone !== company.timeZone)
+    changes.push({ field: 'Time zone', from: timeZoneLabel(from.timeZone), to: timeZoneLabel(company.timeZone) });
+  const reason =
+    changes.length === 1 && changes[0]!.field === 'Time zone'
+      ? `${company.name} now counts in ${timeZoneLabel(company.timeZone)}`
+      : `${company.name} moved to ${policy.name}`;
   let changed = 0;
   for (const t of db.tickets) {
     if (t.companyId !== company.id || t.mergedIntoId || !isActive(t)) continue;
-    const created = new Date(t.createdAt).getTime();
-    const target = targets[t.priority];
+    const due = dueTimes(t);
     const next = {
-      firstResponseDueAt: t.firstRespondedAt ? t.firstResponseDueAt : iso(created + target.firstResponseMinutes * 60_000),
-      resolutionDueAt: iso(created + target.resolutionMinutes * 60_000),
+      firstResponseDueAt: t.firstRespondedAt ? t.firstResponseDueAt : due.firstResponseDueAt,
+      resolutionDueAt: due.resolutionDueAt,
     };
     if (next.firstResponseDueAt === t.firstResponseDueAt && next.resolutionDueAt === t.resolutionDueAt) continue;
     Object.assign(t, next);
     changed++;
-    log(t.id, 'sla.recalculated', actor, ctx, {
-      changes: [{ field: 'SLA policy', from: fromPolicy.name, to: policy.name }],
-      detail: `${company.name} moved to ${policy.name}; due times recalculated`,
-    });
+    log(t.id, 'sla.recalculated', actor, ctx, { changes, detail: `${reason}; due times recalculated` });
     rt.toTicket(t.id, 'ticket:updated', toTicketSummary(t));
   }
   return changed;
+}
+
+/**
+ * Pauses or resumes the resolution clock to match the ticket's status: a Pending-type status pauses it;
+ * leaving one pushes the due time back by the working time the pause lasted. Resolving a paused ticket
+ * just closes the pause. Safe to call after any change.
+ */
+export function syncSlaPause(t: TicketRec, actor: Actor = SYSTEM, logCtx: Pick<ActivityEvent, 'source' | 'ipAddress'> = sysLog) {
+  const open = openPause(t);
+  const status = statusOf(t.statusId);
+  const shouldPause = status.category === 'pending' && !t.resolvedAt && !t.mergedIntoId;
+  if (shouldPause && !open) {
+    t.slaPauses.push({ from: nowIso(), to: null });
+    log(t.id, 'sla.paused', actor, logCtx, { detail: `Resolution clock paused while the ticket is ${status.name}` });
+  } else if (!shouldPause && open) {
+    open.to = nowIso();
+    if (t.resolvedAt) return;
+    const clock = slaClock(t);
+    const paused = pausedWorkingMs(open.from, open.to, clock);
+    t.resolutionDueAt = extendDue(t.resolutionDueAt, paused, clock);
+    const lasted = paused >= 60_000 ? `${formatMinutes(Math.round(paused / 60_000))} of working time` : 'under a minute of working time';
+    log(t.id, 'sla.resumed', actor, logCtx, { detail: `Resolution clock resumed after ${lasted}. Now due ${formatDue(t.resolutionDueAt, clock)}` });
+  }
+}
+
+/** After a status changes category, tickets in it pause or resume to match. */
+export function syncAllSlaPauses() {
+  for (const t of db.tickets) if (!t.mergedIntoId) syncSlaPause(t);
 }

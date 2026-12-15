@@ -4,8 +4,11 @@
  */
 import { DEV_DEMO_PASSWORD } from './config';
 import {
+  ALWAYS_OPEN,
   DEFAULT_ROLE_PERMISSIONS,
+  OFFICE_HOURS,
   type ActivityEvent,
+  type BusinessHours,
   type Address,
   type Availability,
   type CannedAction,
@@ -102,6 +105,8 @@ export interface CompanyRec {
   phone: string | null;
   website: string | null;
   address: Address;
+  /** IANA zone for the SLA clocks' business hours */
+  timeZone: string;
   vip: boolean;
   planId: ID | null;
   planNotes: string | null;
@@ -118,7 +123,8 @@ export interface SlaPolicyRec {
   id: ID;
   name: string;
   description: string | null;
-  businessHours: string;
+  /** When the clocks run; counted in each company's time zone */
+  hours: BusinessHours;
   terms: Record<Priority, SlaPriorityTerms>;
   updatedAt: string;
 }
@@ -178,7 +184,10 @@ export interface TicketRec {
   firstRespondedAt: string | null;
   resolvedAt: string | null;
   firstResponseDueAt: string;
+  /** Includes the working time the resolution clock spent paused */
   resolutionDueAt: string;
+  /** Spells in a Pending-type status; the open one has `to: null` */
+  slaPauses: { from: string; to: string | null }[];
   lastActivityAt: string;
   lastActivityPreview: string;
   /** Supervisors were told round-robin found no agent; cleared when the ticket is assigned */
@@ -289,7 +298,7 @@ const seedPolicies = (): SlaPolicyRec[] => {
       id: 'sla_amc',
       name: 'IT AMC Standard',
       description: 'From the IT AMC Service Level Agreement: remote help within 10 minutes for every priority, onsite by impact.',
-      businessHours: 'Remote 24/7 · onsite as scheduled',
+      hours: ALWAYS_OPEN,
       updatedAt: at,
       terms: {
         urgent: {
@@ -320,7 +329,7 @@ const seedPolicies = (): SlaPolicyRec[] => {
       id: 'sla_vip',
       name: 'VIP',
       description: 'Round-the-clock cover with priority dispatch for enterprise and multi-site clients.',
-      businessHours: '24/7',
+      hours: ALWAYS_OPEN,
       updatedAt: at,
       terms: {
         urgent: {
@@ -345,7 +354,7 @@ const seedPolicies = (): SlaPolicyRec[] => {
       id: 'sla_standard',
       name: 'Standard',
       description: 'Business-hours cover for small offices and pay-as-you-go clients.',
-      businessHours: 'Mon–Fri, 09:00–18:00',
+      hours: OFFICE_HOURS,
       updatedAt: at,
       terms: {
         urgent: {
@@ -646,6 +655,7 @@ export const db = {
       phone: '+971 4 555 0101',
       website: 'https://atlaslogistics.example',
       address: { line1: 'Warehouse 14, Jebel Ali Free Zone', line2: '', city: 'Dubai', state: 'Dubai', country: 'United Arab Emirates', postalCode: '' },
+      timeZone: 'Asia/Dubai',
       vip: true,
       planId: 'plan_enterprise',
       planNotes: 'Includes the Jebel Ali and Al Quoz warehouses',
@@ -661,6 +671,7 @@ export const db = {
       phone: '+971 4 555 0202',
       website: null,
       address: { line1: 'Al Wasl Road, Villa 22', line2: 'Jumeirah 1', city: 'Dubai', state: 'Dubai', country: 'United Arab Emirates', postalCode: '' },
+      timeZone: 'Asia/Dubai',
       vip: false,
       planId: 'plan_essential',
       planNotes: null,
@@ -676,6 +687,7 @@ export const db = {
       phone: '+971 6 555 0303',
       website: 'https://northwind.example',
       address: { line1: 'Office 1203, Al Majaz Tower', line2: '', city: 'Sharjah', state: 'Sharjah', country: 'United Arab Emirates', postalCode: '' },
+      timeZone: 'Asia/Dubai',
       vip: false,
       planId: null,
       planNotes: null,
@@ -698,6 +710,7 @@ export const db = {
         country: 'United Arab Emirates',
         postalCode: '',
       },
+      timeZone: 'Asia/Dubai',
       vip: true,
       planId: 'plan_enterprise',
       planNotes: null,
@@ -713,6 +726,7 @@ export const db = {
       phone: '+971 4 555 0505',
       website: 'https://meridianhotels.example',
       address: { line1: 'Sheikh Zayed Road', line2: 'Trade Centre 2', city: 'Dubai', state: 'Dubai', country: 'United Arab Emirates', postalCode: '' },
+      timeZone: 'Asia/Dubai',
       vip: false,
       planId: 'plan_business',
       planNotes: '2 sites: Trade Centre and Marina',

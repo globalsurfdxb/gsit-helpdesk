@@ -1,6 +1,6 @@
 'use client';
 
-import { companySchema, queryKeys, type Company, type CompanyInput, type ID } from '@helpdesk/api';
+import { companySchema, queryKeys, TIME_ZONES, timeZoneForCountry, timeZoneLabel, type Company, type CompanyInput, type ID } from '@helpdesk/api';
 import { Button, ConfirmDialog, Drawer, Field, Input, MultiCombobox, Dropdown, Textarea, Toggle } from '@helpdesk/ui';
 import { useState } from 'react';
 import { FormGrid, FormSection, SaveError } from '@/components/common/bits';
@@ -20,6 +20,8 @@ export interface CompanyForm {
   state: string;
   country: string;
   postalCode: string;
+  /** SLA clocks count business hours in this zone */
+  timeZone: string;
   vip: boolean;
   planId: ID | null;
   planNotes: string;
@@ -30,6 +32,7 @@ export interface CompanyForm {
 }
 
 function initialForm(c: Company | null, defaultSla: string, seed: Partial<CompanyForm> = {}): CompanyForm {
+  const country = seed.country ?? c?.address.country ?? 'United Arab Emirates';
   return {
     name: c?.name ?? '',
     domains: c?.domains ?? [],
@@ -41,6 +44,7 @@ function initialForm(c: Company | null, defaultSla: string, seed: Partial<Compan
     state: c?.address.state ?? '',
     country: c?.address.country ?? 'United Arab Emirates',
     postalCode: c?.address.postalCode ?? '',
+    timeZone: c?.timeZone ?? timeZoneForCountry(country),
     vip: c?.vip ?? false,
     planId: c?.planId ?? null,
     planNotes: c?.planNotes ?? '',
@@ -71,8 +75,10 @@ export function useCompanyForm(company: Company | null, seed?: Partial<CompanyFo
   const usesOwnPolicy = !v.planId || v.overrideSla;
   const effectiveId = usesOwnPolicy ? slaPolicyId : plan?.slaPolicyId;
   const effective = policies.find((p) => p.id === effectiveId);
-  // Open tickets get new due times when the policy that applies changes
-  const slaChanges = Boolean(company && effectiveId && effectiveId !== company.effectiveSlaPolicyId && company.openTicketCount > 0);
+  // Open tickets get new due times when the policy or the time zone their clocks follow changes
+  const policyChanges = Boolean(company && effectiveId && effectiveId !== company.effectiveSlaPolicyId);
+  const zoneChanges = Boolean(company && v.timeZone !== company.timeZone);
+  const slaChanges = Boolean(company && (policyChanges || zoneChanges) && company.openTicketCount > 0);
 
   const toInput = (): CompanyInput => ({
     name: v.name,
@@ -87,6 +93,7 @@ export function useCompanyForm(company: Company | null, seed?: Partial<CompanyFo
       country: v.country,
       postalCode: v.postalCode,
     },
+    timeZone: v.timeZone,
     vip: v.vip,
     planId: v.planId,
     planNotes: v.planId ? v.planNotes : null,
@@ -94,7 +101,22 @@ export function useCompanyForm(company: Company | null, seed?: Partial<CompanyFo
     notes: v.notes,
   });
 
-  return { company, form, plans, policies, plansQuery, policiesQuery, slaPolicyId, plan, usesOwnPolicy, effective, slaChanges, toInput };
+  return {
+    company,
+    form,
+    plans,
+    policies,
+    plansQuery,
+    policiesQuery,
+    slaPolicyId,
+    plan,
+    usesOwnPolicy,
+    effective,
+    policyChanges,
+    zoneChanges,
+    slaChanges,
+    toInput,
+  };
 }
 
 export type CompanyFormModel = ReturnType<typeof useCompanyForm>;
@@ -168,7 +190,16 @@ export function CompanyFields({
           {text('state', 'State / emirate', {
             error: errors['address.state'],
           })}
-          {text('country', 'Country', { error: errors['address.country'] })}
+          <Field label="Country" error={errors['address.country']}>
+            <Input
+              value={v.country}
+              onChange={(e) => {
+                // A new company's time zone follows its country until someone picks one
+                if (!company && v.timeZone === timeZoneForCountry(v.country)) set('timeZone', timeZoneForCountry(e.target.value));
+                set('country', e.target.value);
+              }}
+            />
+          </Field>
           {text('postalCode', 'Postal code', {
             error: errors['address.postalCode'],
           })}
@@ -211,9 +242,18 @@ export function CompanyFields({
             />
           </Field>
         )}
+        <Field label="Time zone" hint="SLA clocks count the policy’s business hours in this time zone." error={errors.timeZone}>
+          <Dropdown
+            options={TIME_ZONES.map((z) => ({ value: z.id, label: z.city, description: z.region }))}
+            value={v.timeZone}
+            onChange={(id) => id && set('timeZone', id)}
+            searchable
+          />
+        </Field>
         {effective && (
           <p className="rounded-md bg-subtle px-3.5 py-2.5 text-[12.5px] text-ink-2">
-            Tickets follow <span className="font-semibold text-heading">{effective.name}</span> ({effective.businessHours})
+            Tickets follow <span className="font-semibold text-heading">{effective.name}</span> (
+            {effective.hours.alwaysOpen ? '24/7' : `${effective.businessHours}, ${timeZoneLabel(v.timeZone)}`})
             {v.planId && !v.overrideSla ? ', from the plan.' : v.planId ? ', overriding the plan.' : '.'}
             {slaChanges && ` Due times of ${company!.openTicketCount} open ${company!.openTicketCount === 1 ? 'ticket' : 'tickets'} will be recalculated.`}
           </p>
@@ -229,7 +269,8 @@ export function CompanyFields({
 /** Create or edit a company. Mount it only while open so the form resets. */
 export function CompanyDrawer({ company, onClose, onSaved }: { company: Company | null; onClose: () => void; onSaved?: (c: Company) => void }) {
   const model = useCompanyForm(company);
-  const { form, effective, slaChanges } = model;
+  const { form, effective, policyChanges, slaChanges } = model;
+  const zone = timeZoneLabel(form.values.timeZone);
   const [confirming, setConfirming] = useState<CompanyInput | null>(null);
 
   const save = useApiMutation((input: CompanyInput) => (company ? api.companies.update(company.id, input) : api.companies.create(input)), {
@@ -281,8 +322,8 @@ export function CompanyDrawer({ company, onClose, onSaved }: { company: Company 
       <ConfirmDialog
         open={confirming !== null}
         tone="primary"
-        title={`Change the SLA policy to ${effective?.name ?? 'the new policy'}?`}
-        description={`${company?.name ?? 'This company'} has ${company?.openTicketCount ?? 0} open ${company?.openTicketCount === 1 ? 'ticket' : 'tickets'}. Their due times will be recalculated from ${effective?.name ?? 'the new policy'}, counted from when each ticket was raised. Targets already met don’t change.`}
+        title={policyChanges ? `Change the SLA policy to ${effective?.name ?? 'the new policy'}?` : `Count SLA clocks in ${zone}?`}
+        description={`${company?.name ?? 'This company'} has ${company?.openTicketCount ?? 0} open ${company?.openTicketCount === 1 ? 'ticket' : 'tickets'}. Their due times will be recalculated from ${effective?.name ?? 'the new policy'} in ${zone}, counted from when each ticket was raised. Targets already met don’t change.`}
         confirmLabel="Save and recalculate"
         busy={save.isPending}
         onConfirm={() => confirming && save.mutate(confirming, { onError: () => setConfirming(null) })}

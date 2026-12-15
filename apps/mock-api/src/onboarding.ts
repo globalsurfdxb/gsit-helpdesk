@@ -457,6 +457,7 @@ export function seedOnboarding(): string {
     phone: '+971 4 555 0606',
     website: 'https://sandstone.example',
     address: address('Office 402, Bay Square 7', 'Dubai'),
+    timeZone: 'Asia/Dubai',
     vip: false,
     planId: 'plan_business',
     planNotes: null,

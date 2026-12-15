@@ -163,7 +163,7 @@ export function TicketAside({ ticket, children }: { ticket: Ticket; children: Re
           </div>
           <div
             ref={scroller}
-            className="grid items-start gap-4 md:grid-cols-2 xl:-mr-2 xl:max-h-[calc(100dvh-var(--fit-offset,156px))] xl:grid-cols-1 xl:overflow-y-auto xl:overscroll-contain xl:pr-2 xl:pb-2"
+            className="grid grid-cols-1 items-start gap-4 md:grid-cols-2 xl:-mr-2 xl:max-h-[calc(100dvh-var(--fit-offset,156px))] xl:grid-cols-1 xl:overflow-y-auto xl:overscroll-contain xl:pr-2 xl:pb-2"
           >
             {ticket.parent && (
               <Link

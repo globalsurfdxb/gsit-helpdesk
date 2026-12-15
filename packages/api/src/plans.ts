@@ -3,6 +3,7 @@
  * A company is on a plan; the plan links an SLA policy, which sets the ticket timers.
  */
 import { z } from 'zod';
+import { businessHoursSchema, type BusinessHours } from './business-hours';
 import { PRIORITIES, type ID, type ISODate, type Priority, type SlaTarget } from './types';
 
 // ---------------------------------------------------------------------------
@@ -33,6 +34,9 @@ export interface SlaPolicy {
   id: ID;
   name: string;
   description: string | null;
+  /** When the clocks run; counted in each client company's time zone */
+  hours: BusinessHours;
+  /** e.g. "Mon–Fri, 09:00–18:00" or "24/7", from `hours` */
   businessHours: string;
   terms: Record<Priority, SlaPriorityTerms>;
   /** Timer targets derived from the terms */
@@ -203,7 +207,7 @@ export const slaPolicySchema = z.object({
     .transform((v) => v || null)
     .nullable()
     .optional(),
-  businessHours: requiredText('Business hours', 60),
+  hours: businessHoursSchema,
   terms: z.object({
     urgent: slaTermsSchema,
     high: slaTermsSchema,
@@ -212,6 +216,7 @@ export const slaPolicySchema = z.object({
   }),
 });
 export type SlaPolicyInput = z.input<typeof slaPolicySchema>;
+export type SlaPolicyData = z.output<typeof slaPolicySchema>;
 
 export const planSchema = z.object({
   name: requiredText('Name', 60),

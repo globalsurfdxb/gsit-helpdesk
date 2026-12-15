@@ -7,6 +7,8 @@ import {
   ShieldCheck,
   ArrowRightLeft,
   CheckCircle2,
+  CirclePause,
+  CirclePlay,
   Clock,
   GitMerge,
   History,
@@ -46,6 +48,8 @@ const ACTIONS: Record<ActivityAction, { label: string; icon: LucideIcon; tone: T
   'time.manual_added': { label: 'logged time', icon: Clock, tone: 'teal' },
   'sla.breached': { label: 'SLA target missed', icon: AlarmClockOff, tone: 'red' },
   'sla.recalculated': { label: 'changed the SLA targets', icon: ShieldCheck, tone: 'purple' },
+  'sla.paused': { label: 'paused the SLA resolution clock', icon: CirclePause, tone: 'amber' },
+  'sla.resumed': { label: 'resumed the SLA resolution clock', icon: CirclePlay, tone: 'blue' },
   'routing.no_agent': { label: 'could not find an agent for round-robin', icon: UserRoundX, tone: 'amber' },
   'macro.applied': { label: 'applied a macro', icon: WandSparkles, tone: 'blue' },
 };

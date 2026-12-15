@@ -1,6 +1,6 @@
 'use client';
 
-import { ApiError, formatDate, formatDateTime, formatRelative, type Address, type Contact } from '@helpdesk/api';
+import { ApiError, formatDate, formatDateTime, formatRelative, timeZoneLabel, type Address, type Contact } from '@helpdesk/api';
 import {
   Avatar,
   Button,
@@ -121,6 +121,7 @@ export default function CompanyPage() {
               </DescriptionItem>
               <DescriptionItem label="Plan">{c.planName ?? 'No plan'}</DescriptionItem>
               <DescriptionItem label="SLA policy">{c.slaPolicyName}</DescriptionItem>
+              <DescriptionItem label="Time zone">{timeZoneLabel(c.timeZone)}</DescriptionItem>
               <DescriptionItem label="Notes">
                 <span className="whitespace-pre-line">{c.notes ?? '—'}</span>
               </DescriptionItem>
