@@ -3,7 +3,8 @@
 import { loginSchema, type DemoAccount, type Session } from '@helpdesk/api';
 import { Alert, Avatar, Button, cn, Drawer, GsLogo, MicrosoftLogo, Picker, Skeleton, Spinner } from '@helpdesk/ui';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, ChevronDown, Eye, EyeOff, Lock, Mail, MessagesSquare, ShieldCheck, Timer, Users } from 'lucide-react';
+import { ArrowRight, BookOpen, ChevronDown, Eye, EyeOff, Lock, Mail, MessagesSquare, ShieldCheck, Timer, Users } from 'lucide-react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api } from '@/lib/api';
@@ -17,6 +18,8 @@ import { check, errorMessage } from '@/lib/errors';
 const DEV = process.env.NODE_ENV !== 'production';
 /** The account picker. A review deployment keeps it (NEXT_PUBLIC_HELPDESK_DEMO_LOGIN=on), but it then fills the email only. */
 const SHOW_DEMO_PICKER = DEV || process.env.NEXT_PUBLIC_HELPDESK_DEMO_LOGIN === 'on';
+/** The review guide (/guide) is on unless the build turns it off */
+const SHOW_GUIDE = process.env.NEXT_PUBLIC_HELPDESK_GUIDE !== 'off';
 /**
  * Filled in by the picker: demo1234 in development. A review site may set NEXT_PUBLIC_HELPDESK_DEMO_PASSWORD to the
  * API's HELPDESK_DEMO_PASSWORD; it is then readable in the site's code, so anyone with the link can sign in. Leave it
@@ -345,6 +348,16 @@ export function SignIn() {
                 />
               )}
             </section>
+          )}
+
+          {SHOW_GUIDE && (
+            <p className="mt-6 flex items-center justify-center gap-1.5 text-[12.5px] text-muted">
+              <BookOpen aria-hidden className="size-3.5" />
+              New to this review?
+              <Link href="/guide" className="font-semibold text-primary hover:underline">
+                Read the review guide
+              </Link>
+            </p>
           )}
         </div>
         <Carousel />

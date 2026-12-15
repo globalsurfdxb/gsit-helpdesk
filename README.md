@@ -25,6 +25,8 @@ Open http://localhost:3000 and sign in.
 
 Password for every account: `demo1234` (set `HELPDESK_DEMO_PASSWORD` to change it). **Continue with Microsoft** simulates Microsoft 365 SSO with an account picker. The demo account list, the shared password and the simulated Microsoft sign-in exist in local development only (see [Sign-in and security](#sign-in-and-security)).
 
+**Review guide:** `/guide` explains every feature of GSIT Helpdesk and GS Chat, how to use it and how privileges work, for reviewers of the front-end mockup. It needs no sign-in, is linked from the sign-in page, is kept out of search engines, and can be removed with `NEXT_PUBLIC_HELPDESK_GUIDE=off`. Its content is in `apps/web/components/guide/`; update it when a feature changes.
+
 The mock API simulates inbound email and WhatsApp tickets and client replies every 75 seconds (turn off with `MOCK_SIMULATE=off`). Data is in memory and resets on restart.
 
 ## Configuration
@@ -51,6 +53,7 @@ The mock API simulates inbound email and WhatsApp tickets and client replies eve
 | `HELPDESK_DEMO_ACCOUNTS`             | mock API         | off in production; `on` lists the demo accounts for a review site's picker (the password is still required)                     |
 | `NEXT_PUBLIC_HELPDESK_DEMO_LOGIN`    | web (build time) | account picker shown in development only; `on` keeps it on a review site, where it fills the email only                         |
 | `NEXT_PUBLIC_HELPDESK_DEMO_PASSWORD` | web (build time) | empty; on a review site, the picker also fills this password (must equal `HELPDESK_DEMO_PASSWORD`; readable in the site's code) |
+| `NEXT_PUBLIC_HELPDESK_GUIDE`         | web (build time) | on; `off` removes the review guide (`/guide`) and its link on the sign-in page                                                  |
 
 The GS Chat key and secret must match GS Chat's own settings. The mock API warns at startup while either is the development default.
 

@@ -9,6 +9,8 @@ const config: NextConfig = {
   env: {
     NEXT_PUBLIC_HELPDESK_DEMO_LOGIN: process.env.NEXT_PUBLIC_HELPDESK_DEMO_LOGIN ?? '',
     NEXT_PUBLIC_HELPDESK_DEMO_PASSWORD: process.env.NEXT_PUBLIC_HELPDESK_DEMO_PASSWORD ?? '',
+    // The review guide (/guide) and its sign-in link; 'off' removes both
+    NEXT_PUBLIC_HELPDESK_GUIDE: process.env.NEXT_PUBLIC_HELPDESK_GUIDE ?? '',
   },
   // Lets phones and other devices on the local network use the dev server (http://<mac-ip>:3000)
   allowedDevOrigins: ['192.168.*.*', '10.*.*.*', '172.16.*.*', '172.17.*.*', '*.local'],
@@ -16,6 +18,14 @@ const config: NextConfig = {
   // caches, search engines or framing
   async headers() {
     return [
+      // The review guide lists demo accounts: keep it out of search engines and other sites' frames
+      {
+        source: '/guide',
+        headers: [
+          { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+          { key: 'X-Frame-Options', value: 'DENY' },
+        ],
+      },
       ...['/onboard/:path*', '/update/:path*'].map((source) => ({
         source,
         headers: [
