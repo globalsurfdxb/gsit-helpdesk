@@ -1,0 +1,30 @@
+import type { NextConfig } from 'next';
+
+const config: NextConfig = {
+  // Shared workspace packages ship TypeScript source
+  transpilePackages: ['@helpdesk/api', '@helpdesk/ui'],
+  // The floating dev badge covers the Admin item at the bottom of the rail
+  devIndicators: false,
+  // Fixed at build time so a production bundle without the demo sign-in leaves its code (and password) out
+  env: { NEXT_PUBLIC_HELPDESK_DEMO_LOGIN: process.env.NEXT_PUBLIC_HELPDESK_DEMO_LOGIN ?? '' },
+  // Lets phones and other devices on the local network use the dev server (http://<mac-ip>:3000)
+  allowedDevOrigins: ['192.168.*.*', '10.*.*.*', '172.16.*.*', '172.17.*.*', '*.local'],
+  // Public client onboarding form: the link token is in the URL, so it must never leak through referrers,
+  // caches, search engines or framing
+  async headers() {
+    return [
+      {
+        source: '/onboard/:path*',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+          { key: 'Cache-Control', value: 'no-store' },
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+        ],
+      },
+    ];
+  },
+};
+
+export default config;

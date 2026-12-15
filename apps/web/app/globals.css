@@ -1,0 +1,39 @@
+@import 'tailwindcss';
+@import '@helpdesk/ui/theme.css';
+
+/* Tailwind must see the class names used inside the shared UI package */
+@source '../../../packages/ui/src';
+
+/*
+ * Browser autofill: keep our own field colours instead of the browser's yellow/blue fill.
+ * A long background transition and an inset shadow are the only reliable overrides in Chromium and Safari.
+ */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+  -webkit-text-fill-color: var(--color-ink);
+  caret-color: var(--color-ink);
+  -webkit-box-shadow: 0 0 0 1000px var(--color-surface) inset;
+  box-shadow: 0 0 0 1000px var(--color-surface) inset;
+  transition: background-color 9999s ease-out 0s;
+}
+/* Keep the focus ring that shared inputs draw with box-shadow */
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill:focus {
+  -webkit-box-shadow:
+    0 0 0 1000px var(--color-surface) inset,
+    var(--shadow-ring);
+  box-shadow:
+    0 0 0 1000px var(--color-surface) inset,
+    var(--shadow-ring);
+}
+
+/* Signature editor: the <font size> tags the browser's formatting commands create (Small / Large) */
+.signature-editor font[size='2'] {
+  font-size: 12px;
+}
+.signature-editor font[size='5'] {
+  font-size: 16px;
+}
