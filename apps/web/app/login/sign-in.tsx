@@ -288,15 +288,7 @@ export function SignIn() {
                 <h2 id="demo-title" className="text-[12.5px] font-bold text-heading">
                   Demo accounts
                 </h2>
-                <p className="text-[11.5px] text-muted">
-                  {DEMO_PASSWORD ? (
-                    <>
-                      Password <span className="font-mono font-semibold text-ink-2">{DEMO_PASSWORD}</span>
-                    </>
-                  ) : (
-                    'Then enter the review password you were given'
-                  )}
-                </p>
+                {!DEMO_PASSWORD && <p className="text-[11.5px] text-muted">Then enter the review password you were given</p>}
               </div>
               {demo.isError ? (
                 <p className="mt-2 text-[12px] text-danger">
